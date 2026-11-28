@@ -89,6 +89,7 @@ enum HwCommand {
     SetPointerAccel { enabled: bool },
     SetNightLight { enabled: Option<bool>, strength: Option<u8>, show_osd: bool },
     SetHdr { enabled: bool, show_osd: bool },
+    SetHdrBrightness { pct: u8 },
     SetVibrance { level: i32 },
     SetPowerPlan { guid: String },
     SetScreenTimeout { seconds: u32 },
@@ -594,7 +595,15 @@ fn spawn_hw_worker(
                 }
                 HwCommand::SetHdr { enabled, show_osd } => {
                     let toast = match hdr::set_hdr_enabled(enabled) {
-                        Ok(en) => {
+                        Ok((en, changed)) => {
+                            if changed {
+                                // Let OLED DisplayPort/DDC bus settle after HDR↔SDR handshake
+                                std::thread::sleep(Duration::from_millis(850));
+                                let monitors = mon_ctrl.refresh();
+                                if let Ok(mut g) = cache.lock() {
+                                    g.monitors = monitors;
+                                }
+                            }
                             let st = hdr::get_hdr_state();
                             if let Ok(mut g) = cache.lock() {
                                 g.hdr = st;
@@ -607,6 +616,13 @@ fn spawn_hw_worker(
                         Err(e) => Some(e),
                     };
                     let _ = proxy.send_event(UserEvent::HwStateUpdated(toast));
+                }
+                HwCommand::SetHdrBrightness { pct } => {
+                    if let Ok(applied) = hdr::set_sdr_white_pct(pct) {
+                        if let Ok(mut g) = cache.lock() {
+                            g.hdr.sdr_white_pct = applied;
+                        }
+                    }
                 }
                 HwCommand::SetVibrance { level } => {
                     let toast = match vibrance::set_vibrance_level(level) {
@@ -652,41 +668,59 @@ fn spawn_hw_worker(
                     let _ = proxy.send_event(UserEvent::HwStateUpdated(toast));
                 }
                 HwCommand::ApplyProfile { profile, osd_label, show_osd } => {
+                    let mut hdr_changed = false;
                     if let Some(hdr_en) = profile.hdr {
-                        let _ = hdr::set_hdr_enabled(hdr_en);
+                        if let Ok((_, changed)) = hdr::set_hdr_enabled(hdr_en) {
+                            hdr_changed = changed;
+                        }
                     }
+                    if hdr_changed {
+                        // Wait for OLED DisplayPort/DDC renegotiation before sending DDC/CI writes
+                        std::thread::sleep(Duration::from_millis(850));
+                        let monitors = mon_ctrl.refresh();
+                        if let Ok(mut g) = cache.lock() {
+                            g.monitors = monitors;
+                        }
+                    }
+                    let hdr_now = hdr::get_hdr_state();
                     if let Some(b) = profile.brightness {
-                        let clamped = mon_ctrl.set_brightness("all", b);
-                        if let Ok(mut g) = cache.lock() {
-                            for m in &mut g.monitors {
-                                m.brightness = clamped;
-                            }
-                        }
-                    }
-                    if let Some(c) = profile.contrast {
-                        let clamped = mon_ctrl.set_contrast("all", c);
-                        if let Ok(mut g) = cache.lock() {
-                            for m in &mut g.monitors {
-                                m.contrast = clamped;
-                            }
-                        }
-                    }
-                    if let Some(s) = profile.sharpness {
-                        let clamped = mon_ctrl.set_sharpness("all", s);
-                        if let Ok(mut g) = cache.lock() {
-                            for m in &mut g.monitors {
-                                if m.sharpness.is_some() {
-                                    m.sharpness = Some(clamped);
+                        if hdr_now.enabled {
+                            let _ = hdr::set_sdr_white_pct(b.min(100) as u8);
+                        } else {
+                            let clamped = mon_ctrl.set_brightness("all", b);
+                            if let Ok(mut g) = cache.lock() {
+                                for m in &mut g.monitors {
+                                    m.brightness = clamped;
                                 }
                             }
                         }
                     }
-                    if let Some(cp) = profile.color_preset {
-                        mon_ctrl.set_color_preset("all", cp);
-                        if let Ok(mut g) = cache.lock() {
-                            for m in &mut g.monitors {
-                                if m.color_preset.is_some() {
-                                    m.color_preset = Some(cp);
+                    if !hdr_now.enabled {
+                        if let Some(c) = profile.contrast {
+                            let clamped = mon_ctrl.set_contrast("all", c);
+                            if let Ok(mut g) = cache.lock() {
+                                for m in &mut g.monitors {
+                                    m.contrast = clamped;
+                                }
+                            }
+                        }
+                        if let Some(s) = profile.sharpness {
+                            let clamped = mon_ctrl.set_sharpness("all", s);
+                            if let Ok(mut g) = cache.lock() {
+                                for m in &mut g.monitors {
+                                    if m.sharpness.is_some() {
+                                        m.sharpness = Some(clamped);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(cp) = profile.color_preset {
+                            mon_ctrl.set_color_preset("all", cp);
+                            if let Ok(mut g) = cache.lock() {
+                                for m in &mut g.monitors {
+                                    if m.color_preset.is_some() {
+                                        m.color_preset = Some(cp);
+                                    }
                                 }
                             }
                         }
@@ -758,7 +792,10 @@ fn spawn_hw_worker(
                     let _ = proxy.send_event(UserEvent::HwStateUpdated(Some(banner)));
                 }
                 HwCommand::ResetDisplayDefaults { show_osd } => {
-                    let _ = hdr::set_hdr_enabled(false);
+                    if let Ok((_, true)) = hdr::set_hdr_enabled(false) {
+                        std::thread::sleep(Duration::from_millis(850));
+                        let _ = mon_ctrl.refresh();
+                    }
                     let b = mon_ctrl.set_brightness("all", 65);
                     let c = mon_ctrl.set_contrast("all", 50);
                     let s = mon_ctrl.set_sharpness("all", 5);
@@ -820,7 +857,10 @@ fn spawn_hw_worker(
                 }
                 HwCommand::RestoreDesktopProfile { snap, show_osd } => {
                     if let Some(hdr_en) = snap.hdr_enabled {
-                        let _ = hdr::set_hdr_enabled(hdr_en);
+                        if let Ok((_, true)) = hdr::set_hdr_enabled(hdr_en) {
+                            std::thread::sleep(Duration::from_millis(850));
+                            let _ = mon_ctrl.refresh();
+                        }
                     }
                     if let Some(b) = snap.brightness {
                         let clamped = mon_ctrl.set_brightness("all", b);
@@ -1469,26 +1509,52 @@ fn main() {
                             );
                         }
                         "brightness_up" => {
-                            let val = mon_ctrl.step_brightness_all(cfg.brightness_step as i32);
-                            if let Ok(mut g) = hw_cache.lock() {
-                                for m in &mut g.monitors {
-                                    m.brightness = val;
+                            let is_hdr = hw_cache.lock().unwrap().hdr.enabled;
+                            if is_hdr {
+                                let cur = hw_cache.lock().unwrap().hdr.sdr_white_pct as i32;
+                                let next = (cur + cfg.brightness_step as i32).clamp(0, 100) as u8;
+                                if let Ok(mut g) = hw_cache.lock() {
+                                    g.hdr.sdr_white_pct = next;
                                 }
-                            }
-                            if cfg.show_osd {
-                                overlay::show_osd(&format!("Brightness  {}%", val));
+                                let _ = hw_tx.send(HwCommand::SetHdrBrightness { pct: next });
+                                if cfg.show_osd {
+                                    overlay::show_osd(&format!("HDR Brightness  {}%", next));
+                                }
+                            } else {
+                                let val = mon_ctrl.step_brightness_all(cfg.brightness_step as i32);
+                                if let Ok(mut g) = hw_cache.lock() {
+                                    for m in &mut g.monitors {
+                                        m.brightness = val;
+                                    }
+                                }
+                                if cfg.show_osd {
+                                    overlay::show_osd(&format!("Brightness  {}%", val));
+                                }
                             }
                             push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                         }
                         "brightness_down" => {
-                            let val = mon_ctrl.step_brightness_all(-(cfg.brightness_step as i32));
-                            if let Ok(mut g) = hw_cache.lock() {
-                                for m in &mut g.monitors {
-                                    m.brightness = val;
+                            let is_hdr = hw_cache.lock().unwrap().hdr.enabled;
+                            if is_hdr {
+                                let cur = hw_cache.lock().unwrap().hdr.sdr_white_pct as i32;
+                                let next = (cur - cfg.brightness_step as i32).clamp(0, 100) as u8;
+                                if let Ok(mut g) = hw_cache.lock() {
+                                    g.hdr.sdr_white_pct = next;
                                 }
-                            }
-                            if cfg.show_osd {
-                                overlay::show_osd(&format!("Brightness  {}%", val));
+                                let _ = hw_tx.send(HwCommand::SetHdrBrightness { pct: next });
+                                if cfg.show_osd {
+                                    overlay::show_osd(&format!("HDR Brightness  {}%", next));
+                                }
+                            } else {
+                                let val = mon_ctrl.step_brightness_all(-(cfg.brightness_step as i32));
+                                if let Ok(mut g) = hw_cache.lock() {
+                                    for m in &mut g.monitors {
+                                        m.brightness = val;
+                                    }
+                                }
+                                if cfg.show_osd {
+                                    overlay::show_osd(&format!("Brightness  {}%", val));
+                                }
                             }
                             push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                         }
@@ -1725,11 +1791,20 @@ fn main() {
                         "set_brightness" => {
                             let id = v.get("monitor_id").and_then(|s| s.as_str()).unwrap_or("all");
                             let val = v.get("value").and_then(|n| n.as_u64()).unwrap_or(50) as u32;
-                            let clamped = mon_ctrl.set_brightness(id, val);
-                            if let Ok(mut g) = hw_cache.lock() {
-                                for m in &mut g.monitors {
-                                    if id == "all" || m.id == id {
-                                        m.brightness = clamped;
+                            let is_hdr = hw_cache.lock().unwrap().hdr.enabled;
+                            if is_hdr {
+                                let pct = val.min(100) as u8;
+                                if let Ok(mut g) = hw_cache.lock() {
+                                    g.hdr.sdr_white_pct = pct;
+                                }
+                                let _ = hw_tx.send(HwCommand::SetHdrBrightness { pct });
+                            } else {
+                                let clamped = mon_ctrl.set_brightness(id, val);
+                                if let Ok(mut g) = hw_cache.lock() {
+                                    for m in &mut g.monitors {
+                                        if id == "all" || m.id == id {
+                                            m.brightness = clamped;
+                                        }
                                     }
                                 }
                             }

@@ -291,8 +291,11 @@
         .join("");
     }
 
-    document.getElementById("fly-mon-name").textContent = mon ? mon.name : "Display";
-    const bright = mon ? mon.brightness : 50;
+    const isHdr = Boolean(state.hdr && state.hdr.enabled);
+    document.getElementById("fly-mon-name").textContent = mon
+      ? isHdr ? `${mon.name} · HDR` : mon.name
+      : "Display";
+    const bright = isHdr ? state.hdr.sdr_white_pct : mon ? mon.brightness : 50;
     document.getElementById("fly-bright-val").textContent = `${bright}%`;
     const bSlider = document.getElementById("fly-bright-slider");
     if (document.activeElement !== bSlider) bSlider.value = bright;
@@ -408,7 +411,11 @@
     const navProf = document.getElementById("nav-meta-profile");
     if (navProf && activeProfObj) navProf.textContent = activeProfObj.name;
     document.getElementById("nav-meta-audio").textContent = aud.master_muted ? "Muted" : `${aud.master_volume}%`;
-    document.getElementById("nav-meta-display").textContent = state.monitors[0] ? `${state.monitors[0].brightness}%` : "--";
+    document.getElementById("nav-meta-display").textContent = state.hdr?.enabled
+      ? `HDR ${state.hdr.sdr_white_pct}%`
+      : state.monitors[0]
+        ? `${state.monitors[0].brightness}%`
+        : "--";
     document.getElementById("nav-meta-mouse").textContent =
       mouse.connected && mouse.battery_pct !== null ? `${mouse.battery_pct}%` : mouse.connected ? mouse.brand : "--";
 
@@ -609,15 +616,20 @@
           </div>
         </div>`
               : "";
+          const isHdr = Boolean(state.hdr && state.hdr.enabled);
+          const dispBright = isHdr ? state.hdr.sdr_white_pct : m.brightness;
+          const brightDesc = isHdr
+            ? `${m.width}×${m.height} · HDR Active — controlling Windows SDR Content Brightness`
+            : `${m.width}×${m.height} · Hardware DDC/CI ${m.ddc_supported ? "Active" : "Unavailable"}`;
           return `
         <div class="setting-row">
           <div class="setting-info">
-            <div class="setting-title">${escapeHtml(m.name)} — Brightness</div>
-            <div class="setting-desc">${m.width}×${m.height} · Hardware DDC/CI ${m.ddc_supported ? "Active" : "Unavailable"}</div>
+            <div class="setting-title">${escapeHtml(m.name)} — ${isHdr ? "HDR Brightness" : "Brightness"}</div>
+            <div class="setting-desc">${brightDesc}</div>
           </div>
           <div class="setting-control" style="width:240px;">
-            <input type="range" min="0" max="100" value="${m.brightness}" class="slider mon-bright" data-id="${escapeHtml(m.id)}" />
-            <span class="val-num">${m.brightness}%</span>
+            <input type="range" min="0" max="100" value="${dispBright}" class="slider mon-bright" data-id="${escapeHtml(m.id)}" />
+            <span class="val-num">${dispBright}%</span>
           </div>
         </div>
         <div class="setting-row">

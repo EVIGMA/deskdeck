@@ -385,7 +385,12 @@ unsafe extern "system" fn write_proc(
             for (idx, pm) in phys.iter().enumerate() {
                 let id = format!("{}_{}", gdi_name, idx);
                 if ctx.target_id == "all" || ctx.target_id == id {
-                    let _ = SetVCPFeature(pm.hPhysicalMonitor, ctx.vcp_code, ctx.value);
+                    let ok = SetVCPFeature(pm.hPhysicalMonitor, ctx.vcp_code, ctx.value);
+                    if ok == 0 {
+                        // Monitor I2C/DDC bus may be momentarily busy after an HDR/SDR switch
+                        std::thread::sleep(Duration::from_millis(120));
+                        let _ = SetVCPFeature(pm.hPhysicalMonitor, ctx.vcp_code, ctx.value);
+                    }
                 }
             }
             let _ = DestroyPhysicalMonitors(&phys);
