@@ -1,6 +1,8 @@
 use serde::Serialize;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use windows::core::PCWSTR;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
@@ -8,10 +10,14 @@ use windows::Win32::System::Registry::{
 };
 
 const STATE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate\windows.data.bluelightreduction.bluelightreductionstate";
+const STATE_PER_DEV_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstateperdevice\windows.data.bluelightreduction.bluelightreductionstateperdevice";
 const SETTINGS_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.settings\windows.data.bluelightreduction.settings";
+const SETTINGS_PER_DEV_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.settingsperdevice\windows.data.bluelightreduction.settingsperdevice";
 
 const MIN_KELVIN: u16 = 1200; // 100% warm
 const MAX_KELVIN: u16 = 6500; // 0% neutral
+
+static LAST_TS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct NightLightState {
@@ -76,18 +82,37 @@ fn write_reg_binary(subkey: &str, data: &[u8]) -> Result<(), String> {
     }
 }
 
-fn bump_timestamp(data: &mut [u8]) {
-    // CloudStore stores an incremented varint timestamp starting at byte 10
-    for i in 10..15 {
-        if i < data.len() && data[i] != 0xFF {
-            data[i] = data[i].wrapping_add(1);
-            break;
+fn next_monotonic_unix_ts() -> u64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(1_700_000_000);
+    let mut prev = LAST_TS.load(Ordering::Relaxed);
+    loop {
+        let next = if now > prev { now } else { prev + 1 };
+        match LAST_TS.compare_exchange_weak(prev, next, Ordering::SeqCst, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(actual) => prev = actual,
         }
     }
 }
 
+/// Write a valid 5-byte LEB128 Unix epoch timestamp at bytes 10..15 of a CloudStore blob.
+/// Never overflows or breaks LEB128 continuation bits (0x80) like byte-by-byte increment did.
+fn stamp_leb128_timestamp(data: &mut [u8]) {
+    if data.len() < 15 {
+        return;
+    }
+    let ts = next_monotonic_unix_ts();
+    data[10] = ((ts & 0x7F) as u8) | 0x80;
+    data[11] = (((ts >> 7) & 0x7F) as u8) | 0x80;
+    data[12] = (((ts >> 14) & 0x7F) as u8) | 0x80;
+    data[13] = (((ts >> 21) & 0x7F) as u8) | 0x80;
+    data[14] = ((ts >> 28) & 0x7F) as u8;
+}
+
 fn is_enabled_from_bytes(data: &[u8]) -> bool {
-    data.len() >= 25 && data[18] == 0x15 && data[23] == 0x10 && data[24] == 0x00
+    data.len() >= 25 && data[23] == 0x10 && data[24] == 0x00
 }
 
 fn kelvin_to_strength(kelvin: u16) -> u8 {
@@ -103,7 +128,6 @@ fn strength_to_kelvin(strength: u8) -> u16 {
 }
 
 fn read_strength_from_settings(data: &[u8]) -> u8 {
-    // Locate tag sequence 0xCF 0x28 followed by [lo, hi] encoding Kelvin
     for i in 0..data.len().saturating_sub(3) {
         if data[i] == 0xCF && data[i + 1] == 0x28 {
             let lo = data[i + 2] as u16;
@@ -117,7 +141,8 @@ fn read_strength_from_settings(data: &[u8]) -> u8 {
 
 pub fn get_night_light_state() -> NightLightState {
     let state_bytes = read_reg_binary(STATE_KEY);
-    let settings_bytes = read_reg_binary(SETTINGS_KEY);
+    let settings_bytes = read_reg_binary(SETTINGS_KEY)
+        .or_else(|| read_reg_binary(SETTINGS_PER_DEV_KEY));
     let supported = state_bytes.is_some();
     let enabled = state_bytes
         .as_deref()
@@ -135,59 +160,102 @@ pub fn get_night_light_state() -> NightLightState {
     }
 }
 
+fn patch_state_blob(data: &mut Vec<u8>, enable: bool) -> Result<(), String> {
+    let currently = is_enabled_from_bytes(data);
+    if currently != enable {
+        if enable {
+            if data.len() < 25 {
+                return Err("Unexpected Night Light state layout".into());
+            }
+            data[18] = data[18].saturating_add(2);
+            data.insert(23, 0x10);
+            data.insert(24, 0x00);
+        } else {
+            if data.len() < 26 {
+                return Err("Unexpected Night Light state layout".into());
+            }
+            data[18] = data[18].saturating_sub(2);
+            data.remove(24);
+            data.remove(23);
+        }
+    }
+    stamp_leb128_timestamp(data);
+    Ok(())
+}
+
 pub fn set_night_light_enabled(enable: bool) -> Result<bool, String> {
     let mut data =
         read_reg_binary(STATE_KEY).ok_or_else(|| "Windows Night Light key not found".to_string())?;
-    let currently = is_enabled_from_bytes(&data);
-    if currently == enable {
-        return Ok(enable);
-    }
-
-    if enable {
-        // Turn ON: insert [0x10, 0x00] at byte 23 and set length byte [18] to 0x15
-        if data.len() < 25 {
-            return Err("Unexpected Night Light state layout".into());
-        }
-        data[18] = 0x15;
-        data.insert(23, 0x10);
-        data.insert(24, 0x00);
-        bump_timestamp(&mut data);
-    } else {
-        // Turn OFF: remove [0x10, 0x00] at bytes 23..25 and set length byte [18] to 0x13
-        if data.len() < 26 {
-            return Err("Unexpected Night Light state layout".into());
-        }
-        data[18] = 0x13;
-        data.remove(24);
-        data.remove(23);
-        bump_timestamp(&mut data);
-    }
-
+    patch_state_blob(&mut data, enable)?;
     write_reg_binary(STATE_KEY, &data)?;
+
+    // Also mirror to per-device state key on Windows 11 24H2+/26H2 if present
+    if let Some(mut pd) = read_reg_binary(STATE_PER_DEV_KEY) {
+        if patch_state_blob(&mut pd, enable).is_ok() {
+            let _ = write_reg_binary(STATE_PER_DEV_KEY, &pd);
+        }
+    }
     Ok(enable)
 }
 
-pub fn set_night_light_strength(strength: u8) -> Result<u8, String> {
-    let mut data = read_reg_binary(SETTINGS_KEY)
-        .ok_or_else(|| "Windows Night Light settings not found".to_string())?;
-    let clamped = strength.min(100);
-    let kelvin = strength_to_kelvin(clamped);
+fn patch_settings_kelvin(data: &mut Vec<u8>, kelvin: u16) -> Result<(), String> {
     let lo = (((kelvin & 0x3F) << 1) | 0x80) as u8;
     let hi = (kelvin >> 6) as u8;
 
-    let mut updated = false;
     for i in 0..data.len().saturating_sub(3) {
         if data[i] == 0xCF && data[i + 1] == 0x28 {
             data[i + 2] = lo;
             data[i + 3] = hi;
-            updated = true;
-            break;
+            stamp_leb128_timestamp(data);
+            return Ok(());
         }
     }
-    if !updated {
-        return Err("Night Light color temperature marker not found".into());
+
+    // If CF 28 wasn't present yet (fresh Windows default), insert [CF, 28, lo, hi] before CA 32
+    for i in 20..data.len().saturating_sub(1) {
+        if data[i] == 0xCA && data[i + 1] == 0x32 {
+            data.splice(i..i, [0xCF, 0x28, lo, hi]);
+            if data.len() > 18 {
+                data[18] = data[18].saturating_add(4);
+            }
+            stamp_leb128_timestamp(data);
+            return Ok(());
+        }
     }
-    bump_timestamp(&mut data);
+
+    Err("Night Light color temperature marker not found".into())
+}
+
+pub fn set_night_light_strength(strength: u8) -> Result<u8, String> {
+    let clamped = strength.min(100);
+    let kelvin = strength_to_kelvin(clamped);
+
+    let mut data = read_reg_binary(SETTINGS_KEY)
+        .ok_or_else(|| "Windows Night Light settings not found".to_string())?;
+    patch_settings_kelvin(&mut data, kelvin)?;
     write_reg_binary(SETTINGS_KEY, &data)?;
+
+    // Mirror to Windows 11 per-device settings key if present
+    if let Some(mut pd) = read_reg_binary(SETTINGS_PER_DEV_KEY) {
+        if patch_settings_kelvin(&mut pd, kelvin).is_ok() {
+            let _ = write_reg_binary(SETTINGS_PER_DEV_KEY, &pd);
+        }
+    }
+
+    // If Night Light is currently ON, touch the state timestamp so Windows immediately
+    // re-evaluates the updated color temperature live!
+    if let Some(mut st) = read_reg_binary(STATE_KEY) {
+        if is_enabled_from_bytes(&st) {
+            stamp_leb128_timestamp(&mut st);
+            let _ = write_reg_binary(STATE_KEY, &st);
+            if let Some(mut st_pd) = read_reg_binary(STATE_PER_DEV_KEY) {
+                if is_enabled_from_bytes(&st_pd) {
+                    stamp_leb128_timestamp(&mut st_pd);
+                    let _ = write_reg_binary(STATE_PER_DEV_KEY, &st_pd);
+                }
+            }
+        }
+    }
+
     Ok(clamped)
 }

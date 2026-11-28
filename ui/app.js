@@ -1536,9 +1536,17 @@
         renderSettings();
         ipc("set_night_light", { enabled: next });
       };
+      let nlTimer = null;
       document.getElementById("set-nl-slider").oninput = (e) => {
         const v = Number(e.target.value);
+        syncSliderFill(e.target);
         document.getElementById("set-nl-val").textContent = `${v}%`;
+        clearTimeout(nlTimer);
+        nlTimer = setTimeout(() => ipc("set_night_light", { strength: v }), 65);
+      };
+      document.getElementById("set-nl-slider").onchange = (e) => {
+        const v = Number(e.target.value);
+        clearTimeout(nlTimer);
         ipc("set_night_light", { strength: v });
       };
       document.getElementById("set-oled-toggle").onclick = () => {
