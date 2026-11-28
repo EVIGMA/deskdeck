@@ -204,6 +204,22 @@
     setIcon(document.getElementById("win-max-ic"), state.maximized ? "restore" : "maximize");
     document.getElementById("nav-gm-dot").classList.toggle("hidden", !gms.active);
 
+    // Sidebar live micro-readouts & top Game Mode quick pill
+    const sbGmPill = document.getElementById("sb-gm-pill");
+    sbGmPill.className = "badge " + (gms.active ? "ok" : "");
+    sbGmPill.innerHTML = `<span class="dot"></span>${gms.active ? "Active" : gm.auto_detect ? "Auto" : "Off"}`;
+    document.getElementById("nav-meta-audio").textContent = aud.master_muted ? "Muted" : `${aud.master_volume}%`;
+    document.getElementById("nav-meta-display").textContent = state.monitors[0] ? `${state.monitors[0].brightness}%` : "--";
+    document.getElementById("nav-meta-mouse").textContent =
+      mouse.connected && mouse.battery_pct !== null ? `${mouse.battery_pct}%` : mouse.connected ? mouse.brand : "--";
+
+    // Zoom readouts & menu checkmarks
+    const zPct = `${Math.round((cfg.ui_zoom || 1.0) * 100)}%`;
+    document.getElementById("btn-sidebar-zoom").textContent = zPct;
+    document.getElementById("set-zoom-val").textContent = zPct;
+    document.getElementById("menu-chk-startup").innerHTML = state.startup_enabled ? renderIconSvg("check") : "";
+    document.getElementById("menu-chk-contrast").innerHTML = cfg.contrast === "strong" ? renderIconSvg("check") : "";
+
     const parts = [];
     if (state.monitors[0]) parts.push(state.monitors[0].name);
     if (xm6.detected) parts.push(xm6.device_name);
@@ -583,13 +599,128 @@
       document.getElementById("btn-win-max").onclick = () => ipc("toggle_max_settings");
       document.getElementById("btn-win-close").onclick = () => ipc("hide_settings");
 
-      document.querySelectorAll(".nav-item").forEach((btn) => {
-        btn.onclick = () => {
-          document.querySelectorAll(".nav-item").forEach((n) => n.classList.remove("active"));
-          btn.classList.add("active");
-          document.querySelectorAll(".tab-page").forEach((p) => p.classList.add("hidden"));
-          document.getElementById("tab-" + btn.dataset.tab).classList.remove("hidden");
+      function selectTab(tab) {
+        document.querySelectorAll(".nav-item").forEach((n) => n.classList.toggle("active", n.dataset.tab === tab));
+        document.querySelectorAll(".tab-page").forEach((p) => p.classList.toggle("hidden", p.id !== "tab-" + tab));
+      }
+
+      function adjustZoom(delta, absolute = null) {
+        const cur = state?.config?.ui_zoom || 1.0;
+        const next = Math.max(0.8, Math.min(1.4, Math.round((absolute !== null ? absolute : cur + delta) * 20) / 20));
+        if (state) state.config.ui_zoom = next;
+        document.getElementById("btn-sidebar-zoom").textContent = `${Math.round(next * 100)}%`;
+        document.getElementById("set-zoom-val").textContent = `${Math.round(next * 100)}%`;
+        ipc("set_zoom", { zoom: next });
+      }
+
+      function toggleSidebar() {
+        document.getElementById("settings-body").classList.toggle("sidebar-collapsed");
+      }
+
+      function closeMenus() {
+        document.querySelectorAll(".menu-wrap.open").forEach((m) => m.classList.remove("open"));
+      }
+
+      // Antigravity top menu bar dropdowns (click to open, hover-switch while open)
+      document.querySelectorAll(".menu-wrap").forEach((wrap) => {
+        const trigger = wrap.querySelector(".menu-trigger");
+        trigger.onclick = (e) => {
+          e.stopPropagation();
+          const wasOpen = wrap.classList.contains("open");
+          closeMenus();
+          if (!wasOpen) wrap.classList.add("open");
         };
+        trigger.onmouseenter = () => {
+          if (document.querySelector(".menu-wrap.open") && !wrap.classList.contains("open")) {
+            closeMenus();
+            wrap.classList.add("open");
+          }
+        };
+      });
+      document.addEventListener("click", (e) => {
+        if (!e.target.closest(".menu-wrap")) closeMenus();
+      });
+
+      document.getElementById("menubar").onclick = (e) => {
+        const navBtn = e.target.closest("[data-nav-tab]");
+        if (navBtn) {
+          selectTab(navBtn.dataset.navTab);
+          closeMenus();
+          return;
+        }
+        const cmdBtn = e.target.closest("[data-menu-cmd]");
+        if (!cmdBtn) return;
+        closeMenus();
+        const c = cmdBtn.dataset.menuCmd;
+        if (c === "zoom_in") adjustZoom(0.1);
+        else if (c === "zoom_out") adjustZoom(-0.1);
+        else if (c === "zoom_reset") adjustZoom(0, 1.0);
+        else if (c === "toggle_sidebar") toggleSidebar();
+        else if (c === "toggle_theme") {
+          const next = resolveTheme(state?.config?.theme || "dark") === "dark" ? "light" : "dark";
+          if (state) { state.config.theme = next; applyTheme(state.config); renderSettings(); }
+          ipc("update_config", { patch: { theme: next } });
+        } else if (c === "toggle_contrast") {
+          const next = state?.config?.contrast === "strong" ? "default" : "strong";
+          if (state) { state.config.contrast = next; applyTheme(state.config); renderSettings(); }
+          ipc("update_config", { patch: { contrast: next } });
+        } else if (c === "toggle_startup") {
+          ipc("set_startup", { enabled: !state?.startup_enabled });
+        } else if (c === "toggle_oled_dim") {
+          ipc("set_oled_dim", { enabled: !state?.config?.oled_dim_enabled, level: state?.config?.oled_dim_level || 30 });
+        } else {
+          ipc(c);
+        }
+      };
+
+      document.getElementById("btn-toggle-sidebar").onclick = toggleSidebar;
+      document.getElementById("btn-sidebar-gm").onclick = () => ipc("toggle_game_mode");
+      document.getElementById("btn-sidebar-zoom").onclick = () => adjustZoom(0, 1.0);
+      document.getElementById("set-zoom-seg").onclick = (e) => {
+        const b = e.target.closest("[data-zoom-act]");
+        if (!b) return;
+        if (b.dataset.zoomAct === "in") adjustZoom(0.05);
+        else if (b.dataset.zoomAct === "out") adjustZoom(-0.05);
+        else adjustZoom(0, 1.0);
+      };
+
+      // In-app keyboard shortcuts (Zoom, Sidebar, Tabs, Fullscreen, Quick Theme)
+      window.addEventListener("keydown", (e) => {
+        if (recordingAction) return;
+        if (e.key === "F11") { e.preventDefault(); ipc("toggle_max_settings"); return; }
+        if (e.key === "Escape") {
+          if (document.querySelector(".menu-wrap.open")) { closeMenus(); return; }
+          ipc("hide_settings");
+          return;
+        }
+        if (e.ctrlKey && !e.altKey) {
+          if (e.key === "=" || e.key === "+") { e.preventDefault(); adjustZoom(0.05); }
+          else if (e.key === "-") { e.preventDefault(); adjustZoom(-0.05); }
+          else if (e.key === "0") { e.preventDefault(); adjustZoom(0, 1.0); }
+          else if (e.key.toLowerCase() === "b") { e.preventDefault(); toggleSidebar(); }
+          else if (e.key.toLowerCase() === "r") { e.preventDefault(); showToast("Scanning devices..."); ipc("refresh"); }
+          else if (e.key.toLowerCase() === "q") { e.preventDefault(); ipc("quit"); }
+          else if (e.shiftKey && e.key.toLowerCase() === "t") {
+            e.preventDefault();
+            const next = resolveTheme(state?.config?.theme || "dark") === "dark" ? "light" : "dark";
+            if (state) { state.config.theme = next; applyTheme(state.config); renderSettings(); }
+            ipc("update_config", { patch: { theme: next } });
+          } else if (e.key === "1") { e.preventDefault(); selectTab("audio"); }
+          else if (e.key === "2") { e.preventDefault(); selectTab("display"); }
+          else if (e.key === "3") { e.preventDefault(); selectTab("mouse"); }
+          else if (e.key === "4") { e.preventDefault(); selectTab("gamemode"); }
+        }
+      });
+
+      window.addEventListener("wheel", (e) => {
+        if (e.ctrlKey) {
+          e.preventDefault();
+          adjustZoom(e.deltaY < 0 ? 0.05 : -0.05);
+        }
+      }, { passive: false });
+
+      document.querySelectorAll(".nav-item").forEach((btn) => {
+        btn.onclick = () => selectTab(btn.dataset.tab);
       });
 
       document.getElementById("btn-settings-refresh").onclick = () => {

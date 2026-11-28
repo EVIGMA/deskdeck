@@ -40,9 +40,15 @@ pub struct AppConfig {
     pub brightness_step: u8,  // default 10
     pub dpi_presets: Vec<u16>,
     pub show_osd: bool,
+    #[serde(default = "default_zoom")]
+    pub ui_zoom: f64, // 0.80..1.40
     #[serde(default)]
     pub game_mode: GameModeConfig,
     pub hotkeys: HashMap<String, String>,
+}
+
+fn default_zoom() -> f64 {
+    1.0
 }
 
 impl Default for AppConfig {
@@ -66,6 +72,7 @@ impl Default for AppConfig {
             brightness_step: 10,
             dpi_presets: vec![400, 800, 1200, 1600, 3200],
             show_osd: true,
+            ui_zoom: 1.0,
             game_mode: GameModeConfig::default(),
             hotkeys,
         }

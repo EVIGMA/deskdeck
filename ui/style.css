@@ -566,25 +566,119 @@ select.select option {
 }
 
 .titlebar {
-  height: 40px;
+  height: 38px;
   background: var(--bg-sidebar);
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 8px 0 18px;
+  padding: 0 8px 0 10px;
   flex-shrink: 0;
+  position: relative;
+  z-index: 40;
 }
 
-.titlebar-left {
+.menubar {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 2px;
+  height: 100%;
+}
+
+.menu-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.menu-trigger {
+  height: 26px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-muted);
+  font-family: inherit;
   font-size: 12.5px;
   font-weight: 450;
-  color: var(--fg-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+}
+.menu-trigger:hover,
+.menu-wrap.open .menu-trigger {
+  background: var(--surface-hover);
+  color: var(--fg);
+}
+
+.menu-dropdown {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  min-width: 224px;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--surface-solid);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+  display: none;
+  flex-direction: column;
+  gap: 1px;
+  z-index: 200;
+}
+.menu-wrap.open .menu-dropdown {
+  display: flex;
+}
+
+.menu-item {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 450;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  cursor: pointer;
+  text-align: left;
+}
+.menu-item:hover {
+  background: var(--surface-hover);
+}
+.menu-item-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.menu-kbd {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--fg-dim);
+}
+.menu-sep {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 4px 6px;
+}
+
+.titlebar-drag {
   flex: 1;
   height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--fg-dim);
+  padding: 0 12px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .titlebar-controls {
@@ -612,8 +706,15 @@ select.select option {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 236px 1fr;
+  grid-template-columns: 276px 1fr;
   background: var(--bg);
+}
+
+.settings-body.sidebar-collapsed {
+  grid-template-columns: 0px 1fr;
+}
+.settings-body.sidebar-collapsed .sidebar {
+  display: none;
 }
 
 .sidebar {
@@ -621,21 +722,44 @@ select.select option {
   border-right: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
-  padding: 20px 14px 16px;
+  padding: 16px 14px 14px;
+  overflow-y: auto;
+}
+
+.sidebar-top-action {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  margin-bottom: 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--control-bg);
+  color: var(--fg);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+}
+.sidebar-top-action:hover {
+  background: var(--control-active);
+  border-color: var(--border-strong);
 }
 
 .nav-group-label {
   font-size: 11px;
   font-weight: 500;
   color: var(--fg-dim);
-  padding: 18px 12px 7px;
+  padding: 16px 12px 7px;
   letter-spacing: 0.02em;
 }
-.nav-group-label:first-child { padding-top: 2px; }
+.nav-group-label:first-of-type { padding-top: 6px; }
 
 .nav-item {
   width: 100%;
-  height: 35px;
+  height: 36px;
   padding: 0 12px;
   border: none;
   border-radius: 9px;
@@ -660,6 +784,13 @@ select.select option {
   color: var(--fg);
   font-weight: 500;
 }
+.nav-meta {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--fg-dim);
+  font-variant-numeric: tabular-nums;
+}
+.nav-item.active .nav-meta { color: var(--fg-muted); }
 .nav-item .nav-dot {
   width: 6px;
   height: 6px;
@@ -670,21 +801,22 @@ select.select option {
 
 .sidebar-footer {
   margin-top: auto;
-  padding: 14px 4px 0;
+  padding: 14px 2px 0;
   border-top: 1px solid var(--border-subtle);
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: 8px;
 }
 
 .main-panel {
   overflow-y: auto;
-  padding: 38px 52px 54px;
+  padding: 36px 56px 56px;
 }
 
-/* Centered spacious content column so fullscreen on 1440p/4K looks balanced & calm */
+/* Spacious responsive content container using full monitor real estate cleanly */
 .main-inner {
-  max-width: 740px;
+  width: 100%;
+  max-width: 1080px;
   margin: 0 auto;
 }
 

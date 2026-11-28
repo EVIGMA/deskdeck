@@ -692,12 +692,12 @@ fn main() {
         .expect("Failed to build flyout WebView");
 
     // 2. Main Window (Frameless Antigravity OLED window with true work-area fullscreen maximize!)
-    let main_w = 960.0;
-    let main_h = 650.0;
+    let main_w = 1120.0;
+    let main_h = 700.0;
     let settings_win = WindowBuilder::new()
         .with_title("DeskDeck")
         .with_inner_size(LogicalSize::new(main_w, main_h))
-        .with_min_inner_size(LogicalSize::new(760.0, 520.0))
+        .with_min_inner_size(LogicalSize::new(820.0, 540.0))
         .with_decorations(false)
         .with_visible(false)
         .build(&event_loop)
@@ -713,6 +713,7 @@ fn main() {
         })
         .build(&settings_win)
         .expect("Failed to build main WebView");
+    let _ = settings_wv.zoom(cfg.ui_zoom.clamp(0.8, 1.4));
 
     let flyout_id = flyout_win.id();
     let settings_id = settings_win.id();
@@ -1184,6 +1185,24 @@ fn main() {
                                 }
                             }
                             let _ = settings_win.drag_window();
+                        }
+                        "center_settings" => {
+                            if is_maximized {
+                                is_maximized = false;
+                                set_window_corners(&settings_win, true);
+                                settings_win.set_inner_size(LogicalSize::new(main_w, main_h));
+                            }
+                            center_window_on_work_area(&settings_win, main_w, main_h);
+                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
+                        }
+                        "set_zoom" => {
+                            if let Some(z) = v.get("zoom").and_then(|n| n.as_f64()) {
+                                let clamped = ((z * 20.0).round() / 20.0).clamp(0.80, 1.40);
+                                cfg.ui_zoom = clamped;
+                                let _ = cfg.save();
+                                let _ = settings_wv.zoom(clamped);
+                                push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
+                            }
                         }
                         "toggle_max_settings" => {
                             if !is_maximized {
