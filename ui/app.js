@@ -810,8 +810,7 @@
       const dragBar = document.getElementById("titlebar-drag");
       dragBar.addEventListener("mousedown", (e) => { if (e.button === 0) ipc("drag_settings"); });
       dragBar.addEventListener("dblclick", () => ipc("toggle_max_settings"));
-      document.getElementById("btn-win-search").onclick = () => openSearch();
-      document.getElementById("btn-sidebar-search").onclick = () => openSearch();
+      document.getElementById("btn-top-search").onclick = () => openSearch();
 
       // Draggable Antigravity Sidebar Resizer
       const resizer = document.getElementById("sidebar-resizer");

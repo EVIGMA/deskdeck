@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::platform::windows::WindowExtWindows;
+use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::{Window, WindowBuilder};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, RECT};
@@ -124,6 +124,8 @@ fn build_html(mode: &str) -> String {
         .replace("/*__INLINE_JS__*/", &injected_js)
 }
 
+const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
+
 fn set_window_dark_attr(window: &Window, dark: bool) {
     let hwnd = HWND(window.hwnd() as *mut _);
     unsafe {
@@ -134,12 +136,11 @@ fn set_window_dark_attr(window: &Window, dark: bool) {
             &dark_val as *const i32 as *const _,
             4,
         );
-        // Clean 1px native Win11 DWM border color (0x00BBGGRR) — eliminates bright white frame!
-        let border_color: u32 = if dark { 0x00282424 } else { 0x00E0DCDC };
+        // Use DWMWA_COLOR_NONE so Windows never draws a bright/gray DWM ring around our OLED UI
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_BORDER_COLOR,
-            &border_color as *const u32 as *const _,
+            &DWMWA_COLOR_NONE as *const u32 as *const _,
             4,
         );
     }
@@ -260,6 +261,12 @@ fn set_window_maximized_exact(window: &Window, maximize: bool, saved: &mut Optio
                     r.bottom - r.top,
                     SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
                 );
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_BORDER_COLOR,
+                    &DWMWA_COLOR_NONE as *const u32 as *const _,
+                    4,
+                );
             }
         } else {
             let style = GetWindowLongW(hwnd, GWL_STYLE);
@@ -276,6 +283,12 @@ fn set_window_maximized_exact(window: &Window, maximize: bool, saved: &mut Optio
                     SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
                 );
             }
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                &DWMWA_COLOR_NONE as *const u32 as *const _,
+                4,
+            );
         }
     }
 }
@@ -776,6 +789,7 @@ fn main() {
         .with_inner_size(LogicalSize::new(flyout_w, flyout_h))
         .with_resizable(false)
         .with_decorations(false)
+        .with_undecorated_shadow(false)
         .with_always_on_top(true)
         .with_visible(false)
         .build(&event_loop)
@@ -801,6 +815,7 @@ fn main() {
         .with_inner_size(LogicalSize::new(main_w, main_h))
         .with_min_inner_size(LogicalSize::new(820.0, 540.0))
         .with_decorations(false)
+        .with_undecorated_shadow(false)
         .with_visible(false)
         .build(&event_loop)
         .expect("Failed to build main window");

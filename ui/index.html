@@ -109,8 +109,11 @@
   <div id="settings-root" class="settings-shell hidden">
     <header class="titlebar" id="main-titlebar">
       <nav class="menubar" id="menubar">
-        <button class="icon-btn" id="btn-toggle-sidebar" title="Toggle Sidebar (Ctrl+B)" style="width:28px;height:26px;margin-right:2px;">
+        <button class="icon-btn" id="btn-toggle-sidebar" title="Toggle Sidebar (Ctrl+B)" style="width:28px;height:26px;">
           <span class="ic sm" data-ic="sidebar"></span>
+        </button>
+        <button class="icon-btn" id="btn-top-search" title="Search (Ctrl+K)" style="width:28px;height:26px;margin-right:4px;">
+          <span class="ic sm" data-ic="search"></span>
         </button>
 
         <div class="menu-wrap" data-menu="app">
@@ -172,9 +175,6 @@
       </div>
 
       <div class="titlebar-controls">
-        <button class="win-btn" id="btn-win-search" title="Smart Search (Ctrl+K)">
-          <span class="ic sm" data-ic="search"></span>
-        </button>
         <button class="win-btn" id="btn-win-flyout" title="Switch to Compact Tray Panel">
           <span class="ic sm" data-ic="dock"></span>
         </button>
@@ -192,13 +192,6 @@
 
     <div class="settings-body" id="settings-body">
       <aside class="sidebar" id="sidebar">
-        <button class="sidebar-top-action" id="btn-sidebar-search" title="Smart Search & Commands (Ctrl+K)">
-          <span style="display:inline-flex;align-items:center;gap:8px;color:var(--fg-muted);">
-            <span class="ic sm" data-ic="search"></span>
-            <span>Search or command...</span>
-          </span>
-          <span class="kbd-hint">Ctrl+K</span>
-        </button>
         <button class="sidebar-top-action" id="btn-sidebar-gm">
           <span style="display:inline-flex;align-items:center;gap:8px;">
             <span class="ic sm" data-ic="gamepad"></span>
