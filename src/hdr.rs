@@ -184,7 +184,7 @@ pub fn set_sdr_white_pct(pct: u8) -> Result<u8, String> {
 
     unsafe {
         for p in &paths {
-            let mut req = DisplayConfigSetSdrWhiteLevel {
+            let req = DisplayConfigSetSdrWhiteLevel {
                 header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
                     r#type: DISPLAYCONFIG_DEVICE_INFO_SET_SDR_WHITE_LEVEL,
                     size: std::mem::size_of::<DisplayConfigSetSdrWhiteLevel>() as u32,

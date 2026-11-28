@@ -1500,23 +1500,40 @@
         const v = Number(e.target.value);
         syncSliderFill(e.target);
         document.getElementById("pe-bright-val").textContent = `${v}%`;
+        const prof = (state.config.profiles || []).find((p) => p.id === state.config.active_profile);
+        if (prof) prof.brightness = v;
+        ipc("set_brightness", { monitor_id: "all", value: v });
+      };
+      document.getElementById("pe-bright").onchange = (e) => {
+        const v = Number(e.target.value);
         patchActiveProfile({ brightness: v });
       };
       document.getElementById("pe-vib").oninput = (e) => {
         const v = Number(e.target.value);
         syncSliderFill(e.target);
         document.getElementById("pe-vib-val").textContent = `${v}%`;
+        const prof = (state.config.profiles || []).find((p) => p.id === state.config.active_profile);
+        if (prof) prof.vibrance = v;
+        ipc("set_vibrance", { level: v });
+      };
+      document.getElementById("pe-vib").onchange = (e) => {
+        const v = Number(e.target.value);
         patchActiveProfile({ vibrance: v });
       };
       document.getElementById("pe-sharp").onchange = (e) => {
-        patchActiveProfile({ sharpness: e.target.value === "" ? null : Number(e.target.value) });
+        const val = e.target.value === "" ? null : Number(e.target.value);
+        patchActiveProfile({ sharpness: val });
+        if (val !== null) ipc("set_sharpness", { monitor_id: "all", value: val });
       };
       document.getElementById("pe-color").onchange = (e) => {
-        patchActiveProfile({ color_preset: e.target.value === "" ? null : Number(e.target.value) });
+        const val = e.target.value === "" ? null : Number(e.target.value);
+        patchActiveProfile({ color_preset: val });
+        if (val !== null) ipc("set_color_preset", { monitor_id: "all", preset: val });
       };
       document.getElementById("pe-hdr").onchange = (e) => {
         const val = e.target.value === "" ? null : e.target.value === "true";
         patchActiveProfile({ hdr: val });
+        if (val !== null) ipc("set_hdr", { enabled: val });
         renderSettings();
       };
       document.getElementById("pe-nl-toggle").onclick = () => {
@@ -1524,6 +1541,7 @@
         if (!prof) return;
         const next = !prof.night_light;
         patchActiveProfile({ night_light: next });
+        ipc("set_night_light", { enabled: next });
         renderSettings();
       };
       document.getElementById("pe-dim-toggle").onclick = () => {
@@ -1531,19 +1549,28 @@
         if (!prof) return;
         const next = !prof.oled_dim;
         patchActiveProfile({ oled_dim: next });
+        ipc("set_oled_dim", { enabled: next, level: state.config.oled_dim_level || 30 });
         renderSettings();
       };
       document.getElementById("pe-dpi").onchange = (e) => {
-        patchActiveProfile({ mouse_dpi: e.target.value === "" ? null : Number(e.target.value) });
+        const val = e.target.value === "" ? null : Number(e.target.value);
+        patchActiveProfile({ mouse_dpi: val });
+        if (val !== null) ipc("set_dpi", { dpi_x: val, dpi_y: val });
       };
       document.getElementById("pe-hz").onchange = (e) => {
-        patchActiveProfile({ mouse_polling_hz: e.target.value === "" ? null : Number(e.target.value) });
+        const val = e.target.value === "" ? null : Number(e.target.value);
+        patchActiveProfile({ mouse_polling_hz: val });
+        if (val !== null) ipc("set_polling_rate", { hz: val });
       };
       document.getElementById("pe-audio").onchange = (e) => {
         patchActiveProfile({ audio_mode: e.target.value });
+        if (e.target.value === "stereo_safe") ipc("set_mute", { is_input: true, muted: true });
+        else if (e.target.value === "comms_live") ipc("set_mute", { is_input: true, muted: false });
       };
       document.getElementById("pe-power").onchange = (e) => {
-        patchActiveProfile({ power_plan_guid: e.target.value || null });
+        const guid = e.target.value || null;
+        patchActiveProfile({ power_plan_guid: guid });
+        if (guid) ipc("set_power_plan", { guid });
       };
       ["btn-reset-defaults", "btn-display-reset", "btn-general-reset"].forEach((id) => {
         const b = document.getElementById(id);

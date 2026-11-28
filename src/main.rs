@@ -622,6 +622,14 @@ fn spawn_hw_worker(
                         if let Ok(mut g) = cache.lock() {
                             g.hdr.sdr_white_pct = applied;
                         }
+                    } else {
+                        // Graceful fallback to DDC/CI if display rejects Windows SDR white level
+                        let clamped = mon_ctrl.set_brightness("all", pct as u32);
+                        if let Ok(mut g) = cache.lock() {
+                            for m in &mut g.monitors {
+                                m.brightness = clamped;
+                            }
+                        }
                     }
                 }
                 HwCommand::SetVibrance { level } => {
