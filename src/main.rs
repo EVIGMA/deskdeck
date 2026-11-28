@@ -24,14 +24,19 @@ use tao::window::{Window, WindowBuilder};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, RECT};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, RECT};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
 };
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
+    INFINITE,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongW, SetWindowLongW, SystemParametersInfoW, GWL_EXSTYLE, SPI_GETWORKAREA,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_EX_TOOLWINDOW,
+    GetForegroundWindow, GetWindowLongW, IsChild, SetForegroundWindow, SetWindowLongW,
+    SetWindowPos, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, HWND_TOPMOST, SPI_GETWORKAREA,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    WS_EX_TOOLWINDOW,
 };
 use wry::{WebContext, WebView, WebViewBuilder};
 
@@ -43,6 +48,7 @@ const JS_BUNDLE: &str = include_str!("../ui/app.js");
 enum UserEvent {
     Ipc(String),
     TrayClick,
+    ShowFlyout,
     MenuAction(String),
     Hotkey(u32),
 }
@@ -158,10 +164,58 @@ fn position_flyout_bottom_right(window: &Window, logical_w: f64, logical_h: f64)
 }
 
 fn ensure_single_instance() -> bool {
-    let name: Vec<u16> = "Local\\DeskDeckSingleInstanceMutex\0".encode_utf16().collect();
+    let mutex_name: Vec<u16> = "Local\\DeskDeckSingleInstanceMutex\0".encode_utf16().collect();
+    let wake_name: Vec<u16> = "Local\\DeskDeckWakeEvent\0".encode_utf16().collect();
     unsafe {
-        let _ = CreateMutexW(None, false, PCWSTR(name.as_ptr()));
-        GetLastError() != ERROR_ALREADY_EXISTS
+        let _ = CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr()));
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(wake_name.as_ptr())) {
+                let _ = SetEvent(ev);
+                let _ = CloseHandle(ev);
+            }
+            return false;
+        }
+        true
+    }
+}
+
+fn spawn_wake_listener(proxy: EventLoopProxy<UserEvent>) {
+    std::thread::spawn(move || unsafe {
+        let wake_name: Vec<u16> = "Local\\DeskDeckWakeEvent\0".encode_utf16().collect();
+        if let Ok(ev) = CreateEventW(None, false, false, PCWSTR(wake_name.as_ptr())) {
+            loop {
+                if WaitForSingleObject(ev, INFINITE).0 == 0 {
+                    let _ = proxy.send_event(UserEvent::ShowFlyout);
+                }
+            }
+        }
+    });
+}
+
+fn bring_window_to_front(window: &Window, topmost: bool) {
+    let hwnd = HWND(window.hwnd() as *mut _);
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        if topmost {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+fn is_window_or_child_foreground(window: &Window) -> bool {
+    let hwnd = HWND(window.hwnd() as *mut _);
+    unsafe {
+        let fg = GetForegroundWindow();
+        fg == hwnd || IsChild(hwnd, fg).as_bool()
     }
 }
 
@@ -224,13 +278,14 @@ fn main() {
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy: EventLoopProxy<UserEvent> = event_loop.create_proxy();
+    spawn_wake_listener(proxy.clone());
 
-    // Forward tray clicks, menu events, and global hotkeys into the tao event loop
+    // Forward tray clicks (trigger on Down so clicks inside Windows 11 overflow tray work reliably)
     let p_tray = proxy.clone();
     TrayIconEvent::set_event_handler(Some(move |ev| {
         if let TrayIconEvent::Click {
             button: MouseButton::Left,
-            button_state: MouseButtonState::Up,
+            button_state: MouseButtonState::Down,
             ..
         } = ev
         {
@@ -342,25 +397,50 @@ fn main() {
     let flyout_id = flyout_win.id();
     let settings_id = settings_win.id();
     let mut flyout_visible = false;
+    let mut last_flyout_show = Instant::now() - Duration::from_secs(5);
     let mut last_flyout_blur = Instant::now() - Duration::from_secs(5);
 
+    let show_flyout = move |flyout_win: &Window,
+                            flyout_wv: &WebView,
+                            settings_wv: &WebView,
+                            flyout_visible: &mut bool,
+                            last_show: &mut Instant,
+                            cfg: &AppConfig,
+                            mon_ctrl: &MonitorController,
+                            hk_errors: &HashMap<String, String>| {
+        position_flyout_bottom_right(flyout_win, flyout_w, flyout_h);
+        push_state(flyout_wv, settings_wv, cfg, mon_ctrl, hk_errors, false);
+        flyout_win.set_visible(true);
+        bring_window_to_front(flyout_win, true);
+        flyout_win.set_focus();
+        let _ = flyout_wv.focus();
+        *flyout_visible = true;
+        *last_show = Instant::now();
+    };
+
     let toggle_flyout = move |flyout_win: &Window,
-                         flyout_wv: &WebView,
-                         settings_wv: &WebView,
-                         flyout_visible: &mut bool,
-                         last_blur: &Instant,
-                         cfg: &AppConfig,
-                         mon_ctrl: &MonitorController,
-                         hk_errors: &HashMap<String, String>| {
-        if *flyout_visible || last_blur.elapsed() < Duration::from_millis(220) {
+                              flyout_wv: &WebView,
+                              settings_wv: &WebView,
+                              flyout_visible: &mut bool,
+                              last_show: &mut Instant,
+                              last_blur: &Instant,
+                              cfg: &AppConfig,
+                              mon_ctrl: &MonitorController,
+                              hk_errors: &HashMap<String, String>| {
+        if *flyout_visible || last_blur.elapsed() < Duration::from_millis(250) {
             flyout_win.set_visible(false);
             *flyout_visible = false;
         } else {
-            position_flyout_bottom_right(flyout_win, flyout_w, flyout_h);
-            push_state(flyout_wv, settings_wv, cfg, mon_ctrl, hk_errors, false);
-            flyout_win.set_visible(true);
-            flyout_win.set_focus();
-            *flyout_visible = true;
+            show_flyout(
+                flyout_win,
+                flyout_wv,
+                settings_wv,
+                flyout_visible,
+                last_show,
+                cfg,
+                mon_ctrl,
+                hk_errors,
+            );
         }
     };
 
@@ -373,10 +453,16 @@ fn main() {
                     _tray_icon = build_tray();
                 }
                 if !start_minimized {
-                    position_flyout_bottom_right(&flyout_win, flyout_w, flyout_h);
-                    flyout_win.set_visible(true);
-                    flyout_win.set_focus();
-                    flyout_visible = true;
+                    show_flyout(
+                        &flyout_win,
+                        &flyout_wv,
+                        &settings_wv,
+                        &mut flyout_visible,
+                        &mut last_flyout_show,
+                        &cfg,
+                        &mon_ctrl,
+                        &hk_errors,
+                    );
                 }
             }
             Event::WindowEvent { window_id, event, .. } => match event {
@@ -389,18 +475,37 @@ fn main() {
                     }
                 }
                 WindowEvent::Focused(false) if window_id == flyout_id => {
-                    flyout_win.set_visible(false);
-                    flyout_visible = false;
-                    last_flyout_blur = Instant::now();
+                    // Ignore focus transfer into WebView2 child HWND or immediately after opening
+                    if flyout_visible
+                        && last_flyout_show.elapsed() > Duration::from_millis(450)
+                        && !is_window_or_child_foreground(&flyout_win)
+                    {
+                        flyout_win.set_visible(false);
+                        flyout_visible = false;
+                        last_flyout_blur = Instant::now();
+                    }
                 }
                 _ => {}
             },
+            Event::UserEvent(UserEvent::ShowFlyout) => {
+                show_flyout(
+                    &flyout_win,
+                    &flyout_wv,
+                    &settings_wv,
+                    &mut flyout_visible,
+                    &mut last_flyout_show,
+                    &cfg,
+                    &mon_ctrl,
+                    &hk_errors,
+                );
+            }
             Event::UserEvent(UserEvent::TrayClick) => {
                 toggle_flyout(
                     &flyout_win,
                     &flyout_wv,
                     &settings_wv,
                     &mut flyout_visible,
+                    &mut last_flyout_show,
                     &last_flyout_blur,
                     &cfg,
                     &mon_ctrl,
@@ -409,15 +514,21 @@ fn main() {
             }
             Event::UserEvent(UserEvent::MenuAction(id)) => match id.as_str() {
                 "open_flyout" => {
-                    position_flyout_bottom_right(&flyout_win, flyout_w, flyout_h);
-                    push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
-                    flyout_win.set_visible(true);
-                    flyout_win.set_focus();
-                    flyout_visible = true;
+                    show_flyout(
+                        &flyout_win,
+                        &flyout_wv,
+                        &settings_wv,
+                        &mut flyout_visible,
+                        &mut last_flyout_show,
+                        &cfg,
+                        &mon_ctrl,
+                        &hk_errors,
+                    );
                 }
                 "open_settings" => {
                     push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, true);
                     settings_win.set_visible(true);
+                    bring_window_to_front(&settings_win, false);
                     settings_win.set_focus();
                 }
                 "toggle_dim" => {
@@ -461,6 +572,7 @@ fn main() {
                                 &flyout_wv,
                                 &settings_wv,
                                 &mut flyout_visible,
+                                &mut last_flyout_show,
                                 &last_flyout_blur,
                                 &cfg,
                                 &mon_ctrl,
@@ -547,6 +659,7 @@ fn main() {
                             flyout_visible = false;
                             push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, true);
                             settings_win.set_visible(true);
+                            bring_window_to_front(&settings_win, false);
                             settings_win.set_focus();
                         }
                         "set_brightness" => {
