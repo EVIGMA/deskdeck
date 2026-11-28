@@ -220,17 +220,17 @@ unsafe extern "system" fn osd_wnd_proc(
             let mut rect = RECT::default();
             let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rect);
 
-            // True OLED dark card (#0D0D10) with hairline border (#27272D)
-            let bg = CreateSolidBrush(COLORREF(0x100D0D));
-            let pen = CreatePen(PS_SOLID, 1, COLORREF(0x2D2727));
+            // Antigravity-consistent obsidian pill (#17171B) with crisp 1px border (#2E2E36)
+            let bg = CreateSolidBrush(COLORREF(0x1B1717));
+            let pen = CreatePen(PS_SOLID, 1, COLORREF(0x362E2E));
             let old_bg = SelectObject(hdc, bg);
             let old_pen = SelectObject(hdc, pen);
             let _ = FillRect(hdc, &rect, bg);
-            let _ = RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, 12, 12);
+            let _ = RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, 10, 10);
 
-            let font_name = to_wide("Segoe UI Variable");
+            let font_name = to_wide("Segoe UI Variable Text");
             let font = CreateFontW(
-                18,
+                16,
                 0,
                 0,
                 0,

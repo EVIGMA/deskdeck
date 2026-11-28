@@ -296,25 +296,144 @@ input[type="range"].slider::-webkit-slider-thumb:hover {
   transform: scale(1.16);
 }
 
-/* Select Dropdown */
+/* Custom Antigravity Dropdown Component (replaces native OS <select>) */
 select.select {
+  display: none !important;
+}
+
+.ag-select {
+  position: relative;
+  display: inline-flex;
+  min-width: 120px;
+  max-width: 100%;
+}
+
+.ag-select-trigger {
+  width: 100%;
   height: 30px;
-  padding: 0 24px 0 10px;
+  padding: 0 9px 0 11px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--control-bg);
   color: var(--fg);
   font-family: inherit;
   font-size: 12.5px;
-  outline: none;
+  font-weight: 450;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   cursor: pointer;
-  max-width: 100%;
-  text-overflow: ellipsis;
+  text-align: left;
+  min-width: 0;
+  transition: background 0.1s ease, border-color 0.1s ease;
 }
-select.select:hover { border-color: var(--border-strong); }
-select.select option {
+.ag-select-trigger:hover,
+.ag-select.open .ag-select-trigger {
+  background: var(--control-active);
+  border-color: var(--border-strong);
+}
+.ag-select-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+.ag-select-chev {
+  color: var(--fg-muted);
+  display: inline-flex;
+  transition: transform 0.14s ease;
+}
+.ag-select.open .ag-select-chev {
+  transform: rotate(180deg);
+}
+
+.ag-select-menu {
+  position: fixed;
+  min-width: 170px;
+  max-width: 320px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 5px;
+  border-radius: 10px;
   background: var(--surface-solid);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  z-index: 600;
+}
+.ag-select-option {
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
   color: var(--fg);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 450;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+.ag-select-option:hover {
+  background: var(--surface-hover);
+}
+.ag-select-option.selected {
+  background: var(--control-bg);
+  font-weight: 500;
+}
+.ag-select-option span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Authentic Antigravity Floating Tooltip Pill */
+.ag-tooltip {
+  position: fixed;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: #17171b;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f4f4f6;
+  font-size: 11.5px;
+  font-weight: 450;
+  line-height: 1.3;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 0.1s ease, transform 0.1s ease;
+  z-index: 900;
+  white-space: nowrap;
+}
+[data-theme="light"] .ag-tooltip {
+  background: #18181c;
+  color: #ffffff;
+  border-color: rgba(0, 0, 0, 0.2);
+}
+.ag-tooltip.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+.ag-tooltip-kbd {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.09);
+  color: #a4a4b0;
+  font-family: var(--mono);
+  font-size: 10px;
 }
 
 /* Refined Neutral Status Pills (Subtle 5px Dot, Zero Cheap Neon Fills) */
@@ -376,8 +495,6 @@ select.select option {
   display: flex;
   flex-direction: column;
   background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 14px;
   overflow: hidden;
 }
 
@@ -385,7 +502,7 @@ select.select option {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 15px 10px;
+  padding: 12px 14px 10px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -429,20 +546,20 @@ select.select option {
 .flyout-body {
   flex: 1;
   overflow-y: auto;
-  padding: 14px 16px 16px;
+  padding: 12px 14px 14px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
-  padding: 14px 16px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .card-head {
@@ -485,13 +602,13 @@ select.select option {
 
 .pill-group {
   display: flex;
-  gap: 5px;
-  flex-wrap: wrap;
+  gap: 4px;
+  flex-wrap: nowrap;
 }
 
 .chip {
   height: 25px;
-  padding: 0 9px;
+  padding: 0 8px;
   border-radius: 7px;
   border: 1px solid var(--border);
   background: transparent;
@@ -502,6 +619,7 @@ select.select option {
   cursor: pointer;
   transition: background 0.1s ease, color 0.1s ease, border-color 0.1s ease;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .chip:hover { color: var(--fg); background: var(--surface-hover); }
 .chip.active {
@@ -563,8 +681,6 @@ select.select option {
   display: flex;
   flex-direction: column;
   background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 12px;
   overflow: hidden;
 }
 

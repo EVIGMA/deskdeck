@@ -31,6 +31,156 @@
     root.querySelectorAll('input[type="range"].slider').forEach(syncSliderFill);
   }
 
+  // ===================== ANTIGRAVITY CUSTOM DROPDOWNS =====================
+  let activeSelectMenu = null;
+  let activeSelectWrap = null;
+
+  function closeCustomSelect() {
+    if (activeSelectMenu) {
+      activeSelectMenu.remove();
+      activeSelectMenu = null;
+    }
+    if (activeSelectWrap) {
+      activeSelectWrap.classList.remove("open");
+      activeSelectWrap = null;
+    }
+  }
+
+  function syncCustomSelect(sel) {
+    if (!sel) return;
+    let wrap = sel._agWrap;
+    if (!wrap) {
+      wrap = document.createElement("div");
+      wrap.className = "ag-select";
+      if (sel.style.width) wrap.style.width = sel.style.width;
+      if (sel.style.flex) wrap.style.flex = sel.style.flex;
+      if (sel.style.minWidth) wrap.style.minWidth = sel.style.minWidth;
+
+      const trig = document.createElement("button");
+      trig.type = "button";
+      trig.className = "ag-select-trigger";
+      trig.innerHTML = `<span class="ag-select-label"></span><span class="ag-select-chev"><span class="ic sm">${renderIconSvg("chevron_down")}</span></span>`;
+      wrap.appendChild(trig);
+      sel.parentNode.insertBefore(wrap, sel.nextSibling);
+      sel._agWrap = wrap;
+      sel._agLabel = trig.querySelector(".ag-select-label");
+
+      trig.onclick = (e) => {
+        e.stopPropagation();
+        if (activeSelectWrap === wrap) {
+          closeCustomSelect();
+          return;
+        }
+        closeCustomSelect();
+        const menu = document.createElement("div");
+        menu.className = "ag-select-menu";
+        const opts = Array.from(sel.options);
+        opts.forEach((opt) => {
+          const item = document.createElement("button");
+          item.type = "button";
+          const isSel = opt.value === sel.value;
+          item.className = "ag-select-option" + (isSel ? " selected" : "");
+          item.innerHTML = `<span>${escapeHtml(opt.textContent)}</span><span class="ic sm" style="opacity:${isSel ? 1 : 0}">${isSel ? renderIconSvg("check") : ""}</span>`;
+          item.onclick = (ev) => {
+            ev.stopPropagation();
+            sel.value = opt.value;
+            sel._agLabel.textContent = opt.textContent;
+            closeCustomSelect();
+            sel.dispatchEvent(new Event("change", { bubbles: true }));
+          };
+          menu.appendChild(item);
+        });
+        document.body.appendChild(menu);
+        const rect = trig.getBoundingClientRect();
+        const menuW = Math.max(rect.width, 176);
+        menu.style.width = `${Math.min(menuW, window.innerWidth - 16)}px`;
+        const menuH = Math.min(menu.scrollHeight || 160, 240);
+        const spaceBelow = window.innerHeight - rect.bottom - 10;
+        const top = spaceBelow >= menuH ? rect.bottom + 5 : Math.max(8, rect.top - menuH - 5);
+        const left = Math.min(rect.left, window.innerWidth - menu.offsetWidth - 8);
+        menu.style.top = `${top}px`;
+        menu.style.left = `${Math.max(8, left)}px`;
+
+        wrap.classList.add("open");
+        activeSelectWrap = wrap;
+        activeSelectMenu = menu;
+      };
+    }
+    const chosen = sel.options[sel.selectedIndex];
+    sel._agLabel.textContent = chosen ? chosen.textContent : "Select...";
+  }
+
+  function syncAllCustomSelects(root = document) {
+    root.querySelectorAll("select.select").forEach(syncCustomSelect);
+  }
+
+  // ===================== ANTIGRAVITY CUSTOM TOOLTIPS =====================
+  function initCustomTooltips() {
+    const tipEl = document.getElementById("ag-tooltip");
+    if (!tipEl) return;
+    let timer = null;
+    let currentTarget = null;
+
+    function upgradeTitles(root = document) {
+      root.querySelectorAll("[title]").forEach((el) => {
+        const raw = el.getAttribute("title");
+        if (!raw) return;
+        el.removeAttribute("title");
+        const m = raw.match(/^(.*?)\s*\(([^()]+)\)\s*$/);
+        if (m) {
+          el.dataset.tip = m[1].trim();
+          el.dataset.kbd = m[2].trim();
+        } else {
+          el.dataset.tip = raw;
+        }
+      });
+    }
+    upgradeTitles();
+
+    function hideTip() {
+      clearTimeout(timer);
+      currentTarget = null;
+      tipEl.classList.remove("show");
+    }
+
+    document.addEventListener("mouseover", (e) => {
+      const target = e.target.closest("[data-tip]");
+      if (!target || target === currentTarget) return;
+      clearTimeout(timer);
+      currentTarget = target;
+      timer = setTimeout(() => {
+        if (!currentTarget) return;
+        const text = currentTarget.dataset.tip;
+        const kbd = currentTarget.dataset.kbd;
+        tipEl.innerHTML = kbd
+          ? `<span>${escapeHtml(text)}</span><span class="ag-tooltip-kbd">${escapeHtml(kbd)}</span>`
+          : `<span>${escapeHtml(text)}</span>`;
+        const r = currentTarget.getBoundingClientRect();
+        tipEl.style.left = "0px";
+        tipEl.style.top = "0px";
+        const tw = tipEl.offsetWidth;
+        const th = tipEl.offsetHeight;
+        let left = r.left + r.width / 2 - tw / 2;
+        left = Math.max(8, Math.min(window.innerWidth - tw - 8, left));
+        let top = r.bottom + 7;
+        if (top + th > window.innerHeight - 8) {
+          top = Math.max(8, r.top - th - 7);
+        }
+        tipEl.style.left = `${Math.round(left)}px`;
+        tipEl.style.top = `${Math.round(top)}px`;
+        tipEl.classList.add("show");
+      }, 220);
+    });
+
+    document.addEventListener("mouseout", (e) => {
+      if (currentTarget && !currentTarget.contains(e.relatedTarget)) {
+        hideTip();
+      }
+    });
+    document.addEventListener("mousedown", hideTip);
+    document.addEventListener("keydown", hideTip);
+  }
+
   function renderIconSvg(name) {
     const inner = ICONS[name];
     if (!inner) return "";
@@ -203,13 +353,17 @@
     hidppRow.classList.toggle("hidden", !mouse.hidpp_supported);
     if (mouse.hidpp_supported) {
       document.getElementById("fly-mouse-hz").textContent = mouse.polling_hz ? `${mouse.polling_hz} Hz` : "-- Hz";
-      document.getElementById("fly-dpi-pills").innerHTML = cfg.dpi_presets
+      // Keep flyout DPI chips clean on a single row (max 4 pills: 400 / 800 / 1600 / 3200)
+      const flyDpis = cfg.dpi_presets.length > 4
+        ? [cfg.dpi_presets[0], cfg.dpi_presets[1], cfg.dpi_presets[3] || cfg.dpi_presets[2], cfg.dpi_presets[cfg.dpi_presets.length - 1]]
+        : cfg.dpi_presets;
+      document.getElementById("fly-dpi-pills").innerHTML = flyDpis
         .map((dpi) => `<button class="chip ${mouse.dpi_x === dpi ? "active" : ""}" data-dpi="${dpi}">${dpi}</button>`)
         .join("");
     }
 
-    document.getElementById("fly-shortcut-hint").textContent = cfg.hotkeys.toggle_flyout || "Unbound";
     syncAllSliderFills();
+    syncAllCustomSelects();
   }
 
   // ===================== SETTINGS RENDERING =====================
@@ -535,6 +689,7 @@
     }
 
     syncAllSliderFills();
+    syncAllCustomSelects();
   }
 
   function escapeHtml(s) {
@@ -544,6 +699,13 @@
   // ===================== OPTIMISTIC INSTANT EVENT WIRING =====================
   function bindEvents() {
     hydrateIcons(document);
+    initCustomTooltips();
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest(".ag-select") && !e.target.closest(".ag-select-menu")) {
+        closeCustomSelect();
+      }
+    });
+    window.addEventListener("resize", closeCustomSelect);
     // Keep every range slider's filled accent progress track synced live as you drag!
     document.addEventListener("input", (e) => {
       if (e.target && e.target.matches('input[type="range"].slider')) {

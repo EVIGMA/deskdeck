@@ -30,7 +30,7 @@ use tao::window::{Window, WindowBuilder};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, RECT};
 use windows::Win32::Graphics::Dwm::{
-    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
@@ -40,7 +40,6 @@ use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
     INFINITE,
 };
-use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowLongW, GetWindowRect, IsChild, SetForegroundWindow,
     SetWindowLongW, SetWindowPos, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, GWL_STYLE,
@@ -135,6 +134,14 @@ fn set_window_dark_attr(window: &Window, dark: bool) {
             &dark_val as *const i32 as *const _,
             4,
         );
+        // Clean 1px native Win11 DWM border color (0x00BBGGRR) — eliminates bright white frame!
+        let border_color: u32 = if dark { 0x00282424 } else { 0x00E0DCDC };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border_color as *const u32 as *const _,
+            4,
+        );
     }
 }
 
@@ -156,13 +163,6 @@ fn style_win11_window(window: &Window, dark: bool, skip_taskbar: bool) {
     set_window_corners(window, true);
     let hwnd = HWND(window.hwnd() as *mut _);
     unsafe {
-        let margins = MARGINS {
-            cxLeftWidth: 1,
-            cxRightWidth: 1,
-            cyTopHeight: 1,
-            cyBottomHeight: 1,
-        };
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
         if skip_taskbar {
             let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
             SetWindowLongW(hwnd, GWL_EXSTYLE, ex | (WS_EX_TOOLWINDOW.0 as i32));
@@ -764,8 +764,13 @@ fn main() {
     let mut web_ctx = WebContext::new(Some(web_data_dir));
 
     // 1. Compact Tray Flyout Widget
-    let flyout_w = 392.0;
-    let flyout_h = 496.0;
+    let flyout_w = 388.0;
+    let flyout_h = 416.0;
+    let bg_rgba = if cfg.theme == "light" {
+        (255, 255, 255, 255)
+    } else {
+        (7, 7, 8, 255)
+    };
     let flyout_win = WindowBuilder::new()
         .with_title("DeskDeck Quick Panel")
         .with_inner_size(LogicalSize::new(flyout_w, flyout_h))
@@ -780,6 +785,7 @@ fn main() {
 
     let p_ipc1 = proxy.clone();
     let flyout_wv = attach_app_protocol(WebViewBuilder::with_web_context(&mut web_ctx))
+        .with_background_color(bg_rgba)
         .with_url("http://deskdeck.localhost/flyout")
         .with_ipc_handler(move |req| {
             let _ = p_ipc1.send_event(UserEvent::Ipc(req.body().to_string()));
@@ -803,6 +809,7 @@ fn main() {
 
     let p_ipc2 = proxy.clone();
     let settings_wv = attach_app_protocol(WebViewBuilder::with_web_context(&mut web_ctx))
+        .with_background_color(bg_rgba)
         .with_url("http://deskdeck.localhost/settings")
         .with_ipc_handler(move |req| {
             let _ = p_ipc2.send_event(UserEvent::Ipc(req.body().to_string()));
