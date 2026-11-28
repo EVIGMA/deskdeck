@@ -48,7 +48,10 @@
             <button class="chip" data-bright="70">70%</button>
             <button class="chip" data-bright="100">100%</button>
           </div>
-          <button class="chip" id="fly-oled-dim-btn" title="Pure-black dim overlay below 0% brightness">OLED Dim</button>
+          <div class="pill-group">
+            <button class="chip" id="fly-night-light-btn" title="Toggle Windows Night Light">Night</button>
+            <button class="chip" id="fly-oled-dim-btn" title="Pure-black dim overlay below 0% brightness">Dim</button>
+          </div>
         </div>
         <div class="slider-wrap hidden" id="fly-oled-dim-row">
           <span style="font-size:11.5px;color:var(--fg-muted);white-space:nowrap;">Dim</span>
@@ -118,11 +121,12 @@
         <div class="menu-wrap" data-menu="app">
           <button class="menu-trigger">DeskDeck</button>
           <div class="menu-dropdown">
+            <button class="menu-item" data-menu-cmd="open_search"><span>Smart Search</span><span class="menu-kbd">Ctrl+K</span></button>
             <button class="menu-item" data-menu-cmd="switch_to_flyout"><span>Quick Panel</span><span class="menu-kbd">Ctrl+Shift+Space</span></button>
             <button class="menu-item" data-menu-cmd="refresh"><span>Rescan Hardware</span><span class="menu-kbd">Ctrl+R</span></button>
             <button class="menu-item" data-menu-cmd="open_config_folder"><span>Open Config Folder</span></button>
             <div class="menu-sep"></div>
-            <button class="menu-item" data-menu-cmd="toggle_startup"><span class="menu-item-left"><span id="menu-chk-startup" class="ic sm"></span>Launch at Startup</span></button>
+            <button class="menu-item" data-menu-cmd="toggle_startup"><span>Launch at Startup</span><span id="menu-chk-startup" class="ic sm"></span></button>
             <div class="menu-sep"></div>
             <button class="menu-item" data-menu-cmd="quit"><span>Quit DeskDeck</span><span class="menu-kbd">Ctrl+Q</span></button>
           </div>
@@ -137,6 +141,7 @@
             <button class="menu-item" data-nav-tab="gamemode"><span>Game Mode</span><span class="menu-kbd">Ctrl+4</span></button>
             <div class="menu-sep"></div>
             <button class="menu-item" data-menu-cmd="toggle_game_mode"><span>Toggle Game Mode</span><span class="menu-kbd">Ctrl+Alt+G</span></button>
+            <button class="menu-item" data-menu-cmd="toggle_night_light"><span>Toggle Night Light</span><span class="menu-kbd">Ctrl+Alt+N</span></button>
             <button class="menu-item" data-menu-cmd="toggle_oled_dim"><span>Toggle OLED Extra Dim</span><span class="menu-kbd">Ctrl+Alt+H</span></button>
             <button class="menu-item" data-menu-cmd="toggle_mic_mute"><span>Toggle Mic Mute</span><span class="menu-kbd">Ctrl+Alt+M</span></button>
           </div>
@@ -151,7 +156,7 @@
             <div class="menu-sep"></div>
             <button class="menu-item" data-menu-cmd="toggle_sidebar"><span>Toggle Sidebar</span><span class="menu-kbd">Ctrl+B</span></button>
             <button class="menu-item" data-menu-cmd="toggle_theme"><span>Toggle Dark / Light</span><span class="menu-kbd">Ctrl+Shift+T</span></button>
-            <button class="menu-item" data-menu-cmd="toggle_contrast"><span class="menu-item-left"><span id="menu-chk-contrast" class="ic sm"></span>Strong Contrast</span></button>
+            <button class="menu-item" data-menu-cmd="toggle_contrast"><span>Strong Contrast</span><span id="menu-chk-contrast" class="ic sm"></span></button>
           </div>
         </div>
 
@@ -172,6 +177,9 @@
       </div>
 
       <div class="titlebar-controls">
+        <button class="win-btn" id="btn-win-search" title="Smart Search (Ctrl+K)">
+          <span class="ic sm" data-ic="search"></span>
+        </button>
         <button class="win-btn" id="btn-win-flyout" title="Switch to Compact Tray Panel">
           <span class="ic sm" data-ic="dock"></span>
         </button>
@@ -188,7 +196,14 @@
     </header>
 
     <div class="settings-body" id="settings-body">
-      <aside class="sidebar">
+      <aside class="sidebar" id="sidebar">
+        <button class="sidebar-top-action" id="btn-sidebar-search" title="Smart Search & Commands (Ctrl+K)">
+          <span style="display:inline-flex;align-items:center;gap:8px;color:var(--fg-muted);">
+            <span class="ic sm" data-ic="search"></span>
+            <span>Search or command...</span>
+          </span>
+          <span class="kbd-hint">Ctrl+K</span>
+        </button>
         <button class="sidebar-top-action" id="btn-sidebar-gm">
           <span style="display:inline-flex;align-items:center;gap:8px;">
             <span class="ic sm" data-ic="gamepad"></span>
@@ -241,6 +256,7 @@
           <button class="btn sm" id="btn-sidebar-zoom" title="Reset Zoom (Ctrl+0)" style="font-variant-numeric:tabular-nums;">100%</button>
         </div>
       </aside>
+      <div class="sidebar-resizer" id="sidebar-resizer" title="Drag to resize · Double-click to reset"></div>
 
       <main class="main-panel">
         <div class="main-inner">
@@ -351,8 +367,27 @@
             <div class="section-label">Connected Monitors</div>
             <div class="group-card" id="set-monitors-list"></div>
 
-            <div class="section-label">OLED Night Dimming</div>
+            <div class="section-label">Night Mode &amp; OLED Dimming</div>
             <div class="group-card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Windows Night Light</div>
+                  <div class="setting-desc">Native Windows warm color filter to reduce blue light at night (Ctrl+Alt+N)</div>
+                </div>
+                <div class="setting-control">
+                  <div class="toggle" id="set-nl-toggle"></div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Night Light Warmth</div>
+                  <div class="setting-desc">Color temperature strength (0% neutral · 100% warmest amber)</div>
+                </div>
+                <div class="setting-control" style="width:240px;">
+                  <input type="range" min="0" max="100" value="50" class="slider" id="set-nl-slider" />
+                  <span class="val-num" id="set-nl-val">50%</span>
+                </div>
+              </div>
               <div class="setting-row">
                 <div class="setting-info">
                   <div class="setting-title">OLED Extra Dim Overlay</div>
@@ -416,6 +451,18 @@
             <div id="mouse-hidpp-section">
               <div class="section-label">Sensor &amp; Polling (HID++ 2.0)</div>
               <div class="group-card">
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-title">Control Mode</div>
+                    <div class="setting-desc">Host unlocks live DPI &amp; polling changes; Onboard uses saved mouse flash slots</div>
+                  </div>
+                  <div class="setting-control">
+                    <div class="segmented" id="set-mouse-mode">
+                      <button data-onboard="false">Host</button>
+                      <button data-onboard="true">Onboard</button>
+                    </div>
+                  </div>
+                </div>
                 <div class="setting-row">
                   <div class="setting-info">
                     <div class="setting-title">DPI Presets</div>
@@ -491,8 +538,8 @@
               </div>
               <div class="setting-row">
                 <div class="setting-info">
-                  <div class="setting-title">Enhance Pointer Precision</div>
-                  <div class="setting-desc">Windows mouse acceleration (recommended Off for games)</div>
+                  <div class="setting-title">Mouse Acceleration (Enhance Pointer Precision)</div>
+                  <div class="setting-desc">Windows pointer acceleration curve (keep Off for 1:1 raw aim in games)</div>
                 </div>
                 <div class="setting-control">
                   <div class="toggle" id="set-ptr-accel"></div>
@@ -745,6 +792,16 @@
               </div>
               <div class="setting-row">
                 <div class="setting-info">
+                  <div class="setting-title">Smart Search API Key (Google Decisions API)</div>
+                  <div class="setting-desc">Optional — enables natural-language commands in Ctrl+K (stored locally only)</div>
+                </div>
+                <div class="setting-control">
+                  <input type="password" class="text-input" id="inp-gemini-key" placeholder="AIza..." style="width:200px;" />
+                  <button class="btn sm" id="btn-save-key">Save</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
                   <div class="setting-title">Configuration File</div>
                   <div class="setting-desc" id="set-config-path">%APPDATA%\DeskDeck\config.json</div>
                 </div>
@@ -765,6 +822,23 @@
           </section>
         </div>
       </main>
+    </div>
+  </div>
+
+  <!-- Smart Search / Composer Modal (Ctrl+K) -->
+  <div class="search-backdrop hidden" id="search-backdrop">
+    <div class="search-modal" id="search-modal">
+      <div class="search-input-row">
+        <span class="ic sm" data-ic="search" style="color:var(--fg-muted);"></span>
+        <input type="text" class="search-input" id="search-input" placeholder="Search settings or type a command (e.g. 'brightness 40', 'night mode', 'dpi 800')..." autocomplete="off" />
+        <span class="kbd-hint">Esc</span>
+      </div>
+      <div class="search-results" id="search-results"></div>
+      <div class="search-ai-box hidden" id="search-ai-box"></div>
+      <div class="search-footer">
+        <span>↑↓ Navigate · Enter Run</span>
+        <span id="search-ai-badge">Local Fuzzy Search</span>
+      </div>
     </div>
   </div>
 

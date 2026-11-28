@@ -42,6 +42,10 @@ pub struct AppConfig {
     pub show_osd: bool,
     #[serde(default = "default_zoom")]
     pub ui_zoom: f64, // 0.80..1.40
+    #[serde(default = "default_sidebar_w")]
+    pub sidebar_width: u16, // 200..380
+    #[serde(default)]
+    pub gemini_api_key: String, // Stored strictly in local %APPDATA%\DeskDeck\config.json
     #[serde(default)]
     pub game_mode: GameModeConfig,
     pub hotkeys: HashMap<String, String>,
@@ -51,6 +55,10 @@ fn default_zoom() -> f64 {
     1.0
 }
 
+fn default_sidebar_w() -> u16 {
+    264
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         let mut hotkeys = HashMap::new();
@@ -58,6 +66,7 @@ impl Default for AppConfig {
         hotkeys.insert("brightness_up".into(), "Ctrl+Shift+Up".into());
         hotkeys.insert("brightness_down".into(), "Ctrl+Shift+Down".into());
         hotkeys.insert("toggle_oled_dim".into(), "Ctrl+Alt+H".into());
+        hotkeys.insert("toggle_night_light".into(), "Ctrl+Alt+N".into());
         hotkeys.insert("toggle_mic_mute".into(), "Ctrl+Alt+M".into());
         hotkeys.insert("cycle_dpi".into(), "Ctrl+Alt+D".into());
         hotkeys.insert("toggle_game_mode".into(), "Ctrl+Alt+G".into());
@@ -73,6 +82,8 @@ impl Default for AppConfig {
             dpi_presets: vec![400, 800, 1200, 1600, 3200],
             show_osd: true,
             ui_zoom: 1.0,
+            sidebar_width: 264,
+            gemini_api_key: String::new(),
             game_mode: GameModeConfig::default(),
             hotkeys,
         }

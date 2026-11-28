@@ -7,6 +7,7 @@ mod hotkeys;
 mod hotplug;
 mod monitor;
 mod mouse;
+mod nightlight;
 mod overlay;
 mod startup;
 mod tray;
@@ -76,8 +77,10 @@ enum HwCommand {
     CycleDpi { presets: Vec<u16>, show_osd: bool },
     SetPollingRate { hz: u16 },
     SetMouseProfile { slot: u8 },
+    SetMouseMode { onboard: bool },
     SetPointerSpeed { speed: u32 },
     SetPointerAccel { enabled: bool },
+    SetNightLight { enabled: Option<bool>, strength: Option<u8>, show_osd: bool },
     StopOverlappingApp { exe: String, name: String },
     ApplyGameProfile { gm: GameModeConfig, label: String, show_osd: bool },
     RestoreDesktopProfile { snap: DesktopSnapshot, show_osd: bool },
@@ -86,6 +89,7 @@ enum HwCommand {
 #[derive(Clone)]
 struct CachedHw {
     monitors: Vec<monitor::MonitorInfo>,
+    night_light: nightlight::NightLightState,
     audio: audio::AudioState,
     mouse: mouse::MouseState,
     startup_enabled: bool,
@@ -96,6 +100,7 @@ struct CachedHw {
 struct FullState {
     config: AppConfig,
     monitors: Vec<monitor::MonitorInfo>,
+    night_light: nightlight::NightLightState,
     audio: audio::AudioState,
     mouse: mouse::MouseState,
     game_mode_status: GameModeStatus,
@@ -264,6 +269,7 @@ fn push_cached_state(
     let state = FullState {
         config: cfg.clone(),
         monitors: hw.monitors,
+        night_light: hw.night_light,
         audio: hw.audio,
         mouse: hw.mouse,
         game_mode_status: gm_status.clone(),
@@ -323,12 +329,14 @@ fn spawn_hw_worker(
                     } else {
                         mon_ctrl.get_cached()
                     };
+                    let nl = nightlight::get_night_light_state();
                     let aud = audio::get_audio_state();
                     let ms = mouse::get_mouse_state();
                     let su = startup::is_startup_enabled();
                     let ov = startup::detect_overlapping_apps();
                     if let Ok(mut g) = cache.lock() {
                         g.monitors = monitors;
+                        g.night_light = nl;
                         g.audio = aud;
                         g.mouse = ms;
                         g.startup_enabled = su;
@@ -397,6 +405,7 @@ fn spawn_hw_worker(
                             if let Ok(mut g) = cache.lock() {
                                 g.mouse.dpi_x = Some(dpi_x);
                                 g.mouse.dpi_y = Some(dpi_y);
+                                g.mouse.onboard_mode = Some(false);
                                 if let Some(l) = lod {
                                     g.mouse.lod = Some(l);
                                 }
@@ -422,6 +431,7 @@ fn spawn_hw_worker(
                         if let Ok(mut g) = cache.lock() {
                             g.mouse.dpi_x = Some(next_dpi);
                             g.mouse.dpi_y = Some(next_dpi);
+                            g.mouse.onboard_mode = Some(false);
                         }
                         let _ = proxy.send_event(UserEvent::HwStateUpdated(None));
                     }
@@ -431,6 +441,7 @@ fn spawn_hw_worker(
                         Ok(_) => {
                             if let Ok(mut g) = cache.lock() {
                                 g.mouse.polling_hz = Some(hz);
+                                g.mouse.onboard_mode = Some(false);
                             }
                             Some(format!("Polling rate set to {} Hz", hz))
                         }
@@ -450,6 +461,39 @@ fn spawn_hw_worker(
                         Err(e) => Some(e),
                     };
                     let _ = proxy.send_event(UserEvent::HwStateUpdated(toast));
+                }
+                HwCommand::SetMouseMode { onboard } => {
+                    let toast = match mouse::set_onboard_mode(onboard) {
+                        Ok(_) => {
+                            let ms = mouse::get_mouse_state();
+                            if let Ok(mut g) = cache.lock() {
+                                g.mouse = ms;
+                            }
+                            Some(if onboard {
+                                "Switched to Onboard Memory Mode".into()
+                            } else {
+                                "Switched to Host Mode (live control unlocked)".into()
+                            })
+                        }
+                        Err(e) => Some(e),
+                    };
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(toast));
+                }
+                HwCommand::SetNightLight { enabled, strength, show_osd } => {
+                    if let Some(en) = enabled {
+                        let _ = nightlight::set_night_light_enabled(en);
+                        if show_osd {
+                            overlay::show_osd(if en { "Night Light  On" } else { "Night Light  Off" });
+                        }
+                    }
+                    if let Some(str_val) = strength {
+                        let _ = nightlight::set_night_light_strength(str_val);
+                    }
+                    let nl = nightlight::get_night_light_state();
+                    if let Ok(mut g) = cache.lock() {
+                        g.night_light = nl;
+                    }
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(None));
                 }
                 HwCommand::SetPointerSpeed { speed } => {
                     let _ = mouse::set_windows_pointer_speed(speed);
@@ -630,6 +674,7 @@ fn main() {
     let mon_ctrl = MonitorController::new();
     let initial_hw = CachedHw {
         monitors: mon_ctrl.get_cached(),
+        night_light: nightlight::get_night_light_state(),
         audio: audio::get_audio_state(),
         mouse: mouse::get_mouse_state(),
         startup_enabled: startup::is_startup_enabled(),
@@ -668,8 +713,8 @@ fn main() {
     let mut web_ctx = WebContext::new(Some(web_data_dir));
 
     // 1. Compact Tray Flyout Widget
-    let flyout_w = 376.0;
-    let flyout_h = 460.0;
+    let flyout_w = 392.0;
+    let flyout_h = 496.0;
     let flyout_win = WindowBuilder::new()
         .with_title("DeskDeck Quick Panel")
         .with_inner_size(LogicalSize::new(flyout_w, flyout_h))
@@ -1119,6 +1164,14 @@ fn main() {
                             }
                             push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                         }
+                        "toggle_night_light" => {
+                            let cur = hw_cache.lock().unwrap().night_light.enabled;
+                            let _ = hw_tx.send(HwCommand::SetNightLight {
+                                enabled: Some(!cur),
+                                strength: None,
+                                show_osd: cfg.show_osd,
+                            });
+                        }
                         "toggle_mic_mute" => {
                             let _ = hw_tx.send(HwCommand::ToggleMicMute {
                                 show_osd: cfg.show_osd,
@@ -1396,6 +1449,25 @@ fn main() {
                             let slot = v.get("slot").and_then(|n| n.as_u64()).unwrap_or(1) as u8;
                             let _ = hw_tx.send(HwCommand::SetMouseProfile { slot });
                         }
+                        "set_mouse_mode" => {
+                            let onboard = v.get("onboard").and_then(|b| b.as_bool()).unwrap_or(false);
+                            let _ = hw_tx.send(HwCommand::SetMouseMode { onboard });
+                        }
+                        "set_night_light" => {
+                            let enabled = v.get("enabled").and_then(|b| b.as_bool());
+                            let strength = v.get("strength").and_then(|n| n.as_u64()).map(|n| (n as u8).min(100));
+                            let _ = hw_tx.send(HwCommand::SetNightLight {
+                                enabled,
+                                strength,
+                                show_osd: false,
+                            });
+                        }
+                        "set_sidebar_width" => {
+                            if let Some(w) = v.get("width").and_then(|n| n.as_u64()) {
+                                cfg.sidebar_width = (w as u16).clamp(196, 380);
+                                let _ = cfg.save();
+                            }
+                        }
                         "set_pointer_speed" => {
                             let spd = v.get("speed").and_then(|n| n.as_u64()).unwrap_or(10) as u32;
                             let _ = hw_tx.send(HwCommand::SetPointerSpeed { speed: spd });
@@ -1466,6 +1538,9 @@ fn main() {
                                 }
                                 if let Some(o) = patch.get("show_osd").and_then(|b| b.as_bool()) {
                                     cfg.show_osd = o;
+                                }
+                                if let Some(k) = patch.get("gemini_api_key").and_then(|s| s.as_str()) {
+                                    cfg.gemini_api_key = k.trim().to_string();
                                 }
                                 let _ = cfg.save();
                                 push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);

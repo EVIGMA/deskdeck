@@ -108,6 +108,30 @@ fn read_hid_string(handle: HANDLE, is_product: bool) -> String {
     }
 }
 
+fn is_non_mouse_device(vid: u16, prod: &str, mfg: &str) -> bool {
+    if vid == 0x31E3 || vid == 0x03EB {
+        return true; // Wooting keyboards
+    }
+    let combined = format!("{} {}", mfg, prod).to_ascii_lowercase();
+    let deny = [
+        "wooting",
+        "60he",
+        "80he",
+        "two he",
+        "keyboard",
+        "keypad",
+        "numpad",
+        "keychron",
+        "controller",
+        "gamepad",
+        "joystick",
+        "stream deck",
+        "touchpad",
+        "virtual",
+    ];
+    deny.iter().any(|k| combined.contains(k))
+}
+
 struct HidScanResult {
     mice: Vec<DetectedMouse>,
     logitech_hidpp_paths: Vec<String>,
@@ -211,30 +235,32 @@ fn scan_all_hid_mice() -> HidScanResult {
                                 }
                                 // Standard HID Mouse (UsagePage 0x01 Generic Desktop, Usage 0x02 Mouse)
                                 if caps.UsagePage == 0x01 && caps.Usage == 0x02 {
-                                    // Filter out virtual/software synthetic mice (VID 0x0000 or virtual bus)
                                     if attrs.VendorID != 0
                                         && !path.to_lowercase().contains("lghubdevice")
-                                        && seen_vp.insert((attrs.VendorID, attrs.ProductID))
                                     {
                                         let mfg = read_hid_string(h, false);
                                         let prod = read_hid_string(h, true);
-                                        let brand = brand_from_vid(attrs.VendorID, &mfg);
-                                        let name = if !prod.is_empty() {
-                                            prod
-                                        } else {
-                                            format!("{} Mouse", brand)
-                                        };
-                                        mice.push(DetectedMouse {
-                                            id: format!(
-                                                "{:04X}:{:04X}",
-                                                attrs.VendorID, attrs.ProductID
-                                            ),
-                                            name,
-                                            brand,
-                                            vid: format!("{:04X}", attrs.VendorID),
-                                            pid: format!("{:04X}", attrs.ProductID),
-                                            hidpp_supported: attrs.VendorID == LOGITECH_VID,
-                                        });
+                                        if !is_non_mouse_device(attrs.VendorID, &prod, &mfg)
+                                            && seen_vp.insert((attrs.VendorID, attrs.ProductID))
+                                        {
+                                            let brand = brand_from_vid(attrs.VendorID, &mfg);
+                                            let name = if !prod.is_empty() {
+                                                prod
+                                            } else {
+                                                format!("{} Mouse", brand)
+                                            };
+                                            mice.push(DetectedMouse {
+                                                id: format!(
+                                                    "{:04X}:{:04X}",
+                                                    attrs.VendorID, attrs.ProductID
+                                                ),
+                                                name,
+                                                brand,
+                                                vid: format!("{:04X}", attrs.VendorID),
+                                                pid: format!("{:04X}", attrs.ProductID),
+                                                hidpp_supported: attrs.VendorID == LOGITECH_VID,
+                                            });
+                                        }
                                     }
                                 }
                             }
@@ -247,6 +273,9 @@ fn scan_all_hid_mice() -> HidScanResult {
         }
         let _ = SetupDiDestroyDeviceInfoList(dev_info);
     }
+
+    // Always prefer HID++ supported mice first
+    mice.sort_by_key(|m| !m.hidpp_supported);
 
     HidScanResult {
         mice,
@@ -567,14 +596,45 @@ pub fn get_mouse_state() -> MouseState {
     }
 }
 
+fn ensure_host_mode(conn: &HidppConn) {
+    // OnboardProfiles (0x8100): mode 1 = Onboard (locks 0x2202/0x8061 live writes), mode 2 = Host (unlocked!)
+    if let Some(idx) = conn.get_feature_idx(0x8100) {
+        if let Some(r) = conn.request(idx, 0x02, &[]) {
+            if r[4] == 1 {
+                let _ = conn.request(idx, 0x01, &[0x02]);
+            }
+        }
+    }
+}
+
+pub fn set_onboard_mode(onboard: bool) -> Result<bool, String> {
+    let conn =
+        HidppConn::open_logitech().ok_or_else(|| "Logitech mouse is asleep — move it first".to_string())?;
+    let idx = conn
+        .get_feature_idx(0x8100)
+        .ok_or_else(|| "Onboard profiles feature not supported".to_string())?;
+    let mode_byte = if onboard { 0x01 } else { 0x02 };
+    conn.request(idx, 0x01, &[mode_byte])
+        .ok_or_else(|| "Failed to switch mouse control mode".to_string())?;
+    Ok(onboard)
+}
+
 pub fn set_mouse_dpi(dpi_x: u16, dpi_y: u16, lod: Option<u8>) -> Result<(), String> {
     let conn =
-        HidppConn::open_logitech().ok_or_else(|| "No HID++ Logitech mouse awake".to_string())?;
+        HidppConn::open_logitech().ok_or_else(|| "Logitech mouse is asleep — move it first".to_string())?;
+    ensure_host_mode(&conn);
     let clamped_x = dpi_x.clamp(100, 32000);
     let clamped_y = dpi_y.clamp(100, 32000);
 
     if let Some(idx) = conn.get_feature_idx(0x2202) {
-        let lod_byte = lod.unwrap_or(0);
+        // Read current LOD if caller didn't override it so firmware always receives a valid 1..3 byte
+        let lod_byte = match lod {
+            Some(l) if (1..=3).contains(&l) => l,
+            _ => conn
+                .request(idx, 0x05, &[0])
+                .map(|r| if (1..=3).contains(&r[13]) { r[13] } else { 2 })
+                .unwrap_or(2),
+        };
         let params = [
             0x00,
             (clamped_x >> 8) as u8,
@@ -602,7 +662,8 @@ pub fn set_polling_rate(hz: u16) -> Result<(), String> {
         .position(|&r| r == hz)
         .ok_or_else(|| format!("Unsupported polling rate: {} Hz", hz))? as u8;
     let conn =
-        HidppConn::open_logitech().ok_or_else(|| "No HID++ Logitech mouse awake".to_string())?;
+        HidppConn::open_logitech().ok_or_else(|| "Logitech mouse is asleep — move it first".to_string())?;
+    ensure_host_mode(&conn);
     let idx = conn
         .get_feature_idx(0x8061)
         .ok_or_else(|| "Extended Report Rate feature not supported".to_string())?;
@@ -613,10 +674,12 @@ pub fn set_polling_rate(hz: u16) -> Result<(), String> {
 
 pub fn set_onboard_profile(slot: u8) -> Result<(), String> {
     let conn =
-        HidppConn::open_logitech().ok_or_else(|| "No HID++ Logitech mouse awake".to_string())?;
+        HidppConn::open_logitech().ok_or_else(|| "Logitech mouse is asleep — move it first".to_string())?;
     let idx = conn
         .get_feature_idx(0x8100)
         .ok_or_else(|| "Onboard profiles feature not supported".to_string())?;
+    // Switching onboard profile requires Onboard mode (1)
+    let _ = conn.request(idx, 0x01, &[0x01]);
     conn.request(idx, 0x03, &[0x00, slot.clamp(1, 5)])
         .ok_or_else(|| "Failed to switch onboard profile".to_string())?;
     Ok(())

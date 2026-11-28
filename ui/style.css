@@ -15,6 +15,7 @@
   --surface-hover: rgba(255, 255, 255, 0.055);
   --control-bg: #16161a;
   --control-active: #25252b;
+  --slider-track: rgba(255, 255, 255, 0.14);
   --border: rgba(255, 255, 255, 0.085);
   --border-subtle: rgba(255, 255, 255, 0.055);
   --border-strong: rgba(255, 255, 255, 0.14);
@@ -50,6 +51,7 @@
   --surface-hover: rgba(0, 0, 0, 0.04);
   --control-bg: #f1f1f4;
   --control-active: #ffffff;
+  --slider-track: rgba(0, 0, 0, 0.13);
   --border: rgba(0, 0, 0, 0.085);
   --border-subtle: rgba(0, 0, 0, 0.055);
   --border-strong: rgba(0, 0, 0, 0.15);
@@ -255,7 +257,7 @@ html, body {
   background: #fff;
 }
 
-/* Range Slider (Clean Minimal Track + Accent Fill) */
+/* Range Slider (Crisp Visible Track + Live Accent Fill in BOTH Light & Dark) */
 .slider-wrap {
   display: flex;
   align-items: center;
@@ -266,26 +268,32 @@ input[type="range"].slider {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 4px;
+  height: 5px;
   border-radius: 999px;
-  background: var(--control-active);
+  background: linear-gradient(
+    to right,
+    var(--accent) 0%,
+    var(--accent) var(--fill, 50%),
+    var(--slider-track) var(--fill, 50%),
+    var(--slider-track) 100%
+  );
   outline: none;
   cursor: pointer;
 }
 input[type="range"].slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   border-radius: 50%;
-  background: var(--fg);
-  border: 2px solid var(--bg);
-  box-shadow: 0 0 0 1px var(--border-strong), 0 1px 4px rgba(0, 0, 0, 0.4);
+  background: #ffffff;
+  border: 2px solid var(--accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
   cursor: pointer;
   transition: transform 0.1s ease;
 }
 input[type="range"].slider::-webkit-slider-thumb:hover {
-  transform: scale(1.15);
+  transform: scale(1.16);
 }
 
 /* Select Dropdown */
@@ -421,20 +429,20 @@ select.select option {
 .flyout-body {
   flex: 1;
   overflow-y: auto;
-  padding: 12px 14px 14px;
+  padding: 14px 16px 16px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
-  padding: 13px 14px;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 12px;
 }
 
 .card-head {
@@ -705,21 +713,22 @@ select.select option {
 .settings-body {
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-columns: 276px 1fr;
+  display: flex;
   background: var(--bg);
+  position: relative;
 }
 
-.settings-body.sidebar-collapsed {
-  grid-template-columns: 0px 1fr;
-}
-.settings-body.sidebar-collapsed .sidebar {
+.settings-body.sidebar-collapsed .sidebar,
+.settings-body.sidebar-collapsed .sidebar-resizer {
   display: none;
 }
 
 .sidebar {
+  width: var(--sidebar-w, 264px);
+  min-width: 196px;
+  max-width: 380px;
+  flex-shrink: 0;
   background: var(--bg-sidebar);
-  border-right: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
   padding: 16px 14px 14px;
@@ -730,7 +739,7 @@ select.select option {
   width: 100%;
   height: 36px;
   padding: 0 12px;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
   border-radius: 9px;
   border: 1px solid var(--border);
   background: var(--control-bg);
@@ -808,7 +817,36 @@ select.select option {
   gap: 8px;
 }
 
+/* Antigravity-style draggable vertical sidebar divider */
+.sidebar-resizer {
+  width: 5px;
+  margin-left: -2px;
+  margin-right: -2px;
+  cursor: col-resize;
+  position: relative;
+  z-index: 20;
+  flex-shrink: 0;
+}
+.sidebar-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background: var(--border-subtle);
+  transition: background 0.12s ease, width 0.12s ease;
+}
+.sidebar-resizer:hover::after,
+.sidebar-resizer.dragging::after {
+  width: 2px;
+  left: 1.5px;
+  background: var(--accent);
+}
+
 .main-panel {
+  flex: 1;
+  min-width: 0;
   overflow-y: auto;
   padding: 36px 56px 56px;
 }
@@ -837,9 +875,106 @@ select.select option {
   font-size: 12.5px;
   font-weight: 550;
   color: var(--fg);
-  margin: 26px 0 9px;
+  margin: 28px 0 10px;
 }
-.section-label:first-of-type { margin-top: 0; }
+.tab-page > .section-label:first-of-type {
+  margin-top: 0;
+}
+
+/* Smart Search / Composer Modal (Ctrl+K) */
+.search-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 86px;
+  z-index: 400;
+}
+.search-modal {
+  width: min(620px, calc(100% - 36px));
+  background: var(--surface-solid);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.search-input-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.search-input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font-family: inherit;
+  font-size: 14px;
+  outline: none;
+}
+.search-input::placeholder { color: var(--fg-dim); }
+.search-results {
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.search-item {
+  width: 100%;
+  padding: 9px 12px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--fg);
+  font-family: inherit;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+.search-item:hover,
+.search-item.selected {
+  background: var(--surface-hover);
+}
+.search-item-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.search-item-sub {
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+.search-ai-box {
+  padding: 12px 16px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+  color: var(--fg-muted);
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+.search-footer {
+  padding: 8px 14px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--fg-dim);
+}
 
 /* Antigravity Grouped Settings Container */
 .group-card {

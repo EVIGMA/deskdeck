@@ -12,10 +12,24 @@
     { key: "brightness_up", title: "Brightness Up", desc: "Increase display brightness by step" },
     { key: "brightness_down", title: "Brightness Down", desc: "Decrease display brightness by step" },
     { key: "toggle_oled_dim", title: "Toggle OLED Extra Dim", desc: "Turn late-night black dimming overlay on or off" },
+    { key: "toggle_night_light", title: "Toggle Windows Night Light", desc: "Switch Windows warm night color temperature on or off" },
     { key: "toggle_mic_mute", title: "Toggle Microphone Mute", desc: "Mute or unmute active Windows microphone" },
     { key: "cycle_dpi", title: "Cycle Mouse DPI", desc: "Step through your DPI presets" },
     { key: "open_ghub", title: "Open Mouse Companion App", desc: "Launch installed mouse companion software" }
   ];
+
+  function syncSliderFill(el) {
+    if (!el) return;
+    const min = Number(el.min || 0);
+    const max = Number(el.max || 100);
+    const val = Number(el.value || 0);
+    const pct = max > min ? ((val - min) / (max - min)) * 100 : 0;
+    el.style.setProperty("--fill", `${Math.max(0, Math.min(100, pct))}%`);
+  }
+
+  function syncAllSliderFills(root = document) {
+    root.querySelectorAll('input[type="range"].slider').forEach(syncSliderFill);
+  }
 
   function renderIconSvg(name) {
     const inner = ICONS[name];
@@ -130,6 +144,11 @@
     document.getElementById("fly-oled-dim-slider").value = cfg.oled_dim_level;
     document.getElementById("fly-oled-dim-val").textContent = `${cfg.oled_dim_level}%`;
 
+    const nlBtn = document.getElementById("fly-night-light-btn");
+    if (nlBtn && state.night_light) {
+      nlBtn.classList.toggle("active", state.night_light.enabled);
+    }
+
     // Audio
     const xm6 = aud.xm6;
     document.getElementById("fly-audio-title").textContent = xm6.detected ? xm6.device_name : "Audio";
@@ -190,6 +209,7 @@
     }
 
     document.getElementById("fly-shortcut-hint").textContent = cfg.hotkeys.toggle_flyout || "Unbound";
+    syncAllSliderFills();
   }
 
   // ===================== SETTINGS RENDERING =====================
@@ -213,12 +233,19 @@
     document.getElementById("nav-meta-mouse").textContent =
       mouse.connected && mouse.battery_pct !== null ? `${mouse.battery_pct}%` : mouse.connected ? mouse.brand : "--";
 
-    // Zoom readouts & menu checkmarks
+    // Sidebar width & zoom readouts
+    if (cfg.sidebar_width) {
+      document.documentElement.style.setProperty("--sidebar-w", `${cfg.sidebar_width}px`);
+    }
     const zPct = `${Math.round((cfg.ui_zoom || 1.0) * 100)}%`;
     document.getElementById("btn-sidebar-zoom").textContent = zPct;
     document.getElementById("set-zoom-val").textContent = zPct;
     document.getElementById("menu-chk-startup").innerHTML = state.startup_enabled ? renderIconSvg("check") : "";
     document.getElementById("menu-chk-contrast").innerHTML = cfg.contrast === "strong" ? renderIconSvg("check") : "";
+    const aiBadge = document.getElementById("search-ai-badge");
+    if (aiBadge) {
+      aiBadge.textContent = cfg.gemini_api_key ? "Google Decisions API Ready" : "Local Fuzzy Search";
+    }
 
     const parts = [];
     if (state.monitors[0]) parts.push(state.monitors[0].name);
@@ -319,6 +346,12 @@
         .join("");
     }
 
+    if (state.night_light) {
+      document.getElementById("set-nl-toggle").classList.toggle("on", state.night_light.enabled);
+      const nlSl = document.getElementById("set-nl-slider");
+      if (document.activeElement !== nlSl) nlSl.value = state.night_light.strength;
+      document.getElementById("set-nl-val").textContent = `${state.night_light.strength}%`;
+    }
     document.getElementById("set-oled-toggle").classList.toggle("on", cfg.oled_dim_enabled);
     document.getElementById("set-oled-slider").value = cfg.oled_dim_level;
     document.getElementById("set-oled-val").textContent = `${cfg.oled_dim_level}%`;
@@ -385,6 +418,9 @@
 
     document.getElementById("mouse-hidpp-section").classList.toggle("hidden", !mouse.hidpp_supported);
     if (mouse.hidpp_supported) {
+      document.querySelectorAll("#set-mouse-mode button").forEach((b) => {
+        b.classList.toggle("active", (b.dataset.onboard === "true") === Boolean(mouse.onboard_mode));
+      });
       document.querySelectorAll("#set-mouse-profiles button").forEach((b) => {
         b.classList.toggle("active", Number(b.dataset.slot) === mouse.active_profile);
       });
@@ -493,6 +529,12 @@
     document.getElementById("set-startup-toggle").classList.toggle("on", state.startup_enabled);
     document.getElementById("set-osd-toggle").classList.toggle("on", cfg.show_osd);
     document.getElementById("set-config-path").textContent = state.config_path || "";
+    const keyInp = document.getElementById("inp-gemini-key");
+    if (keyInp && document.activeElement !== keyInp) {
+      keyInp.value = cfg.gemini_api_key || "";
+    }
+
+    syncAllSliderFills();
   }
 
   function escapeHtml(s) {
@@ -502,6 +544,12 @@
   // ===================== OPTIMISTIC INSTANT EVENT WIRING =====================
   function bindEvents() {
     hydrateIcons(document);
+    // Keep every range slider's filled accent progress track synced live as you drag!
+    document.addEventListener("input", (e) => {
+      if (e.target && e.target.matches('input[type="range"].slider')) {
+        syncSliderFill(e.target);
+      }
+    });
 
     if (MODE === "flyout") {
       document.getElementById("flyout-root").classList.remove("hidden");
@@ -540,6 +588,12 @@
         ipc("set_brightness", { monitor_id: "all", value: v });
       };
 
+      document.getElementById("fly-night-light-btn").onclick = () => {
+        const next = !state.night_light.enabled;
+        state.night_light.enabled = next;
+        renderFlyout();
+        ipc("set_night_light", { enabled: next });
+      };
       document.getElementById("fly-oled-dim-btn").onclick = () => {
         const next = !state.config.oled_dim_enabled;
         state.config.oled_dim_enabled = next;
@@ -594,6 +648,263 @@
       const dragBar = document.getElementById("titlebar-drag");
       dragBar.addEventListener("mousedown", (e) => { if (e.button === 0) ipc("drag_settings"); });
       dragBar.addEventListener("dblclick", () => ipc("toggle_max_settings"));
+      document.getElementById("btn-win-search").onclick = () => openSearch();
+      document.getElementById("btn-sidebar-search").onclick = () => openSearch();
+
+      // Draggable Antigravity Sidebar Resizer
+      const resizer = document.getElementById("sidebar-resizer");
+      let resizing = false;
+      resizer.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        resizing = true;
+        resizer.classList.add("dragging");
+        document.body.style.cursor = "col-resize";
+      });
+      window.addEventListener("mousemove", (e) => {
+        if (!resizing) return;
+        if (e.clientX < 130) {
+          document.getElementById("settings-body").classList.add("sidebar-collapsed");
+          return;
+        }
+        document.getElementById("settings-body").classList.remove("sidebar-collapsed");
+        const w = Math.max(196, Math.min(380, Math.round(e.clientX)));
+        document.documentElement.style.setProperty("--sidebar-w", `${w}px`);
+        if (state) state.config.sidebar_width = w;
+      });
+      window.addEventListener("mouseup", () => {
+        if (!resizing) return;
+        resizing = false;
+        resizer.classList.remove("dragging");
+        document.body.style.cursor = "";
+        if (state?.config?.sidebar_width) {
+          ipc("set_sidebar_width", { width: state.config.sidebar_width });
+        }
+      });
+      resizer.addEventListener("dblclick", () => {
+        document.documentElement.style.setProperty("--sidebar-w", "264px");
+        if (state) state.config.sidebar_width = 264;
+        ipc("set_sidebar_width", { width: 264 });
+      });
+
+      // ===================== SMART SEARCH / COMPOSER (Ctrl+K + Google Decisions API) =====================
+      let searchItems = [];
+      let searchIdx = 0;
+
+      function openSearch() {
+        closeMenus();
+        const bd = document.getElementById("search-backdrop");
+        const inp = document.getElementById("search-input");
+        const aiBox = document.getElementById("search-ai-box");
+        bd.classList.remove("hidden");
+        aiBox.classList.add("hidden");
+        aiBox.textContent = "";
+        inp.value = "";
+        renderSearchResults("");
+        inp.focus();
+      }
+
+      function closeSearch() {
+        document.getElementById("search-backdrop").classList.add("hidden");
+      }
+
+      function buildCatalog() {
+        const items = [
+          { title: "Audio & Bluetooth LE Audio", sub: "Switch output/input, WH-1000XM6 stereo & mic", ic: "audio", run: () => selectTab("audio") },
+          { title: "Display & OLED Brightness", sub: "DDC/CI brightness, contrast, Night Light & OLED Dim", ic: "display", run: () => selectTab("display") },
+          { title: "Mouse & HID++ 2.0", sub: "DPI, polling rate, LOD, Host/Onboard mode, acceleration", ic: "mouse", run: () => selectTab("mouse") },
+          { title: "Game Mode", sub: "Auto-detect games & restore desktop profile on exit", ic: "gamepad", run: () => selectTab("gamemode") },
+          { title: "Shortcuts & Keybindings", sub: "Global hotkeys that work in games", ic: "keyboard", run: () => selectTab("keybindings") },
+          { title: "Appearance & Theme", sub: "Dark/Light mode, contrast, zoom, accent color", ic: "palette", run: () => selectTab("appearance") },
+          { title: "General & Startup", sub: "Launch at startup, OSD, Decisions API key", ic: "settings", run: () => selectTab("general") },
+          { title: "Toggle Windows Night Light", sub: "Warm screen color temperature (Ctrl+Alt+N)", ic: "moon", run: () => ipc("set_night_light", { enabled: !state?.night_light?.enabled }) },
+          { title: "Toggle OLED Extra Dim", sub: "Pure-black overlay below 0% brightness", ic: "moon", run: () => ipc("set_oled_dim", { enabled: !state?.config?.oled_dim_enabled, level: state?.config?.oled_dim_level || 30 }) },
+          { title: "Toggle Game Mode", sub: "Switch between Gaming and Desktop hardware profiles", ic: "gamepad", run: () => ipc("toggle_game_mode") },
+          { title: "Toggle Microphone Mute", sub: "Mute or unmute active Windows microphone", ic: "mic", run: () => ipc("toggle_mic_mute") },
+          { title: "Toggle Dark / Light Theme", sub: "Instant 1-frame theme switch", ic: "sun", run: () => {
+            const next = resolveTheme(state?.config?.theme || "dark") === "dark" ? "light" : "dark";
+            if (state) { state.config.theme = next; applyTheme(state.config); renderSettings(); }
+            ipc("update_config", { patch: { theme: next } });
+          }},
+          { title: "Toggle Mouse Acceleration", sub: "Windows Enhance Pointer Precision", ic: "mouse", run: () => ipc("set_pointer_accel", { enabled: !state?.mouse?.enhance_pointer_precision }) },
+          { title: "Open Compact Tray Panel", sub: "Switch to floating taskbar widget", ic: "dock", run: () => ipc("switch_to_flyout") },
+          { title: "Rescan Hardware Devices", sub: "Refresh monitors, audio, and USB/HID mice", ic: "refresh", run: () => ipc("refresh") },
+          { title: "Cozy Night Setup", sub: "Enable Night Light + OLED Dim + 20% brightness", ic: "moon", run: () => {
+            ipc("set_brightness", { monitor_id: "all", value: 20 });
+            ipc("set_night_light", { enabled: true });
+            ipc("set_oled_dim", { enabled: true, level: state?.config?.oled_dim_level || 25 });
+            showToast("Cozy Night setup applied");
+          }},
+        ];
+        return items;
+      }
+
+      function parseDynamicActions(q) {
+        const dyn = [];
+        const low = q.toLowerCase().trim();
+        const bMatch = low.match(/(?:bright|brightness|screen|oled)\s+(\d{1,3})/);
+        if (bMatch) {
+          const val = Math.max(0, Math.min(100, Number(bMatch[1])));
+          dyn.push({ title: `Set Display Brightness to ${val}%`, sub: "Hardware DDC/CI", ic: "sun", run: () => { ipc("set_brightness", { monitor_id: "all", value: val }); showToast(`Brightness ${val}%`); } });
+        }
+        const dMatch = low.match(/(?:dpi)\s+(\d{3,5})/);
+        if (dMatch) {
+          const val = Math.max(100, Math.min(32000, Number(dMatch[1])));
+          dyn.push({ title: `Set Mouse DPI to ${val}`, sub: "Direct HID++ 2.0", ic: "mouse", run: () => ipc("set_dpi", { dpi_x: val, dpi_y: val }) });
+        }
+        const hMatch = low.match(/(?:hz|poll|polling)\s+(\d{3,4})/);
+        if (hMatch) {
+          const val = Number(hMatch[1]);
+          if ([125, 250, 500, 1000, 2000, 4000, 8000].includes(val)) {
+            dyn.push({ title: `Set Mouse Polling Rate to ${val} Hz`, sub: "Direct HID++ 2.0", ic: "mouse", run: () => ipc("set_polling_rate", { hz: val }) });
+          }
+        }
+        const zMatch = low.match(/(?:zoom)\s+(\d{2,3})/);
+        if (zMatch) {
+          const val = Math.max(80, Math.min(140, Number(zMatch[1])));
+          dyn.push({ title: `Set Interface Zoom to ${val}%`, sub: "View scale", ic: "palette", run: () => adjustZoom(0, val / 100) });
+        }
+        return dyn;
+      }
+
+      function renderSearchResults(q) {
+        const low = q.toLowerCase().trim();
+        const dyn = parseDynamicActions(q);
+        const cat = buildCatalog().filter((it) => !low || it.title.toLowerCase().includes(low) || it.sub.toLowerCase().includes(low));
+        searchItems = [...dyn, ...cat].slice(0, 8);
+        if (low && state?.config?.gemini_api_key) {
+          searchItems.push({
+            title: `Ask Google Decisions AI: "${q}"`,
+            sub: "Classify intent with gemini-decision-1 & execute automatically",
+            ic: "spark",
+            isAi: true,
+            run: () => runDecisionsQuery(q),
+          });
+        }
+        searchIdx = 0;
+        drawSearchList();
+      }
+
+      function drawSearchList() {
+        const host = document.getElementById("search-results");
+        if (!searchItems.length) {
+          host.innerHTML = `<div style="padding:16px;text-align:center;color:var(--fg-dim);font-size:12.5px;">No matching commands — try "brightness 50", "night light", or "dpi 800"</div>`;
+          return;
+        }
+        host.innerHTML = searchItems
+          .map(
+            (it, i) => `
+          <button class="search-item ${i === searchIdx ? "selected" : ""}" data-sidx="${i}">
+            <span class="search-item-main">
+              <span class="ic sm" data-ic="${it.ic || "search"}"></span>
+              <span>
+                <div style="font-weight:500;">${escapeHtml(it.title)}</div>
+                <div class="search-item-sub">${escapeHtml(it.sub)}</div>
+              </span>
+            </span>
+          </button>`
+          )
+          .join("");
+        hydrateIcons(host);
+      }
+
+      async function runDecisionsQuery(query) {
+        const key = state?.config?.gemini_api_key;
+        const aiBox = document.getElementById("search-ai-box");
+        if (!key) return;
+        aiBox.classList.remove("hidden");
+        aiBox.textContent = "Routing with Google Decisions API (gemini-decision-1)...";
+        try {
+          const resp = await fetch("https://generativelanguage.googleapis.com/v1beta/decisions", {
+            method: "POST",
+            headers: { "x-goog-api-key": key, "content-type": "application/json" },
+            body: JSON.stringify({
+              model: "gemini-decision-1",
+              input: `User DeskDeck hardware command: "${query}"`,
+              questions: {
+                intent: {
+                  type: "choice",
+                  choices: [
+                    "cozy_night",
+                    "game_mode_on",
+                    "game_mode_off",
+                    "bright_up",
+                    "bright_down",
+                    "night_light_toggle",
+                    "mic_mute_toggle",
+                    "theme_dark",
+                    "theme_light",
+                    "open_audio",
+                    "open_display",
+                    "open_mouse",
+                    "none"
+                  ],
+                  instructions: "Pick the single DeskDeck hardware action that best fulfills the user's request, or 'none' if unrelated."
+                }
+              }
+            })
+          });
+          const data = await resp.json();
+          const ans = data?.answers?.intent?.choice || data?.answers?.intent?.value || "none";
+          const actions = {
+            cozy_night: () => { ipc("set_brightness", { monitor_id: "all", value: 20 }); ipc("set_night_light", { enabled: true }); ipc("set_oled_dim", { enabled: true, level: 25 }); return "Activated Cozy Night (20% brightness + Night Light + OLED Dim)"; },
+            game_mode_on: () => { if (!state.game_mode_status.active) ipc("toggle_game_mode"); return "Activated Game Mode"; },
+            game_mode_off: () => { if (state.game_mode_status.active) ipc("toggle_game_mode"); return "Exited Game Mode"; },
+            bright_up: () => { const v = Math.min(100, (state.monitors[0]?.brightness ?? 50) + 15); ipc("set_brightness", { monitor_id: "all", value: v }); return `Increased brightness to ${v}%`; },
+            bright_down: () => { const v = Math.max(0, (state.monitors[0]?.brightness ?? 50) - 15); ipc("set_brightness", { monitor_id: "all", value: v }); return `Lowered brightness to ${v}%`; },
+            night_light_toggle: () => { ipc("set_night_light", { enabled: !state.night_light.enabled }); return "Toggled Windows Night Light"; },
+            mic_mute_toggle: () => { ipc("toggle_mic_mute"); return "Toggled Microphone Mute"; },
+            theme_dark: () => { ipc("update_config", { patch: { theme: "dark" } }); return "Switched to OLED Dark theme"; },
+            theme_light: () => { ipc("update_config", { patch: { theme: "light" } }); return "Switched to Light theme"; },
+            open_audio: () => { selectTab("audio"); return "Opened Audio settings"; },
+            open_display: () => { selectTab("display"); return "Opened Display settings"; },
+            open_mouse: () => { selectTab("mouse"); return "Opened Mouse settings"; },
+          };
+          if (actions[ans]) {
+            const msg = actions[ans]();
+            closeSearch();
+            showToast(msg);
+          } else {
+            aiBox.textContent = "Couldn't map that to a specific hardware action. Try e.g. 'cozy night', 'time to game', 'too bright', or 'mute mic'.";
+          }
+        } catch (err) {
+          aiBox.textContent = `Decisions API error: ${err.message || err}`;
+        }
+      }
+
+      const searchInp = document.getElementById("search-input");
+      searchInp.oninput = (e) => renderSearchResults(e.target.value);
+      searchInp.onkeydown = (e) => {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          if (searchItems.length) { searchIdx = (searchIdx + 1) % searchItems.length; drawSearchList(); }
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          if (searchItems.length) { searchIdx = (searchIdx - 1 + searchItems.length) % searchItems.length; drawSearchList(); }
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          const picked = searchItems[searchIdx];
+          if (picked) {
+            if (!picked.isAi) closeSearch();
+            picked.run();
+          }
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          closeSearch();
+        }
+      };
+      document.getElementById("search-results").onclick = (e) => {
+        const btn = e.target.closest("[data-sidx]");
+        if (!btn) return;
+        const picked = searchItems[Number(btn.dataset.sidx)];
+        if (picked) {
+          if (!picked.isAi) closeSearch();
+          picked.run();
+        }
+      };
+      document.getElementById("search-backdrop").onclick = (e) => {
+        if (e.target.id === "search-backdrop") closeSearch();
+      };
       document.getElementById("btn-win-flyout").onclick = () => ipc("switch_to_flyout");
       document.getElementById("btn-win-min").onclick = () => ipc("hide_settings");
       document.getElementById("btn-win-max").onclick = () => ipc("toggle_max_settings");
@@ -652,10 +963,12 @@
         if (!cmdBtn) return;
         closeMenus();
         const c = cmdBtn.dataset.menuCmd;
-        if (c === "zoom_in") adjustZoom(0.1);
+        if (c === "open_search") openSearch();
+        else if (c === "zoom_in") adjustZoom(0.1);
         else if (c === "zoom_out") adjustZoom(-0.1);
         else if (c === "zoom_reset") adjustZoom(0, 1.0);
         else if (c === "toggle_sidebar") toggleSidebar();
+        else if (c === "toggle_night_light") ipc("set_night_light", { enabled: !state?.night_light?.enabled });
         else if (c === "toggle_theme") {
           const next = resolveTheme(state?.config?.theme || "dark") === "dark" ? "light" : "dark";
           if (state) { state.config.theme = next; applyTheme(state.config); renderSettings(); }
@@ -689,12 +1002,14 @@
         if (recordingAction) return;
         if (e.key === "F11") { e.preventDefault(); ipc("toggle_max_settings"); return; }
         if (e.key === "Escape") {
+          if (!document.getElementById("search-backdrop").classList.contains("hidden")) { closeSearch(); return; }
           if (document.querySelector(".menu-wrap.open")) { closeMenus(); return; }
           ipc("hide_settings");
           return;
         }
         if (e.ctrlKey && !e.altKey) {
-          if (e.key === "=" || e.key === "+") { e.preventDefault(); adjustZoom(0.05); }
+          if (e.key.toLowerCase() === "k") { e.preventDefault(); openSearch(); }
+          else if (e.key === "=" || e.key === "+") { e.preventDefault(); adjustZoom(0.05); }
           else if (e.key === "-") { e.preventDefault(); adjustZoom(-0.05); }
           else if (e.key === "0") { e.preventDefault(); adjustZoom(0, 1.0); }
           else if (e.key.toLowerCase() === "b") { e.preventDefault(); toggleSidebar(); }
@@ -761,6 +1076,17 @@
           ipc("set_contrast", { monitor_id: t.dataset.id, value: v });
         }
       });
+      document.getElementById("set-nl-toggle").onclick = () => {
+        const next = !state.night_light.enabled;
+        state.night_light.enabled = next;
+        renderSettings();
+        ipc("set_night_light", { enabled: next });
+      };
+      document.getElementById("set-nl-slider").oninput = (e) => {
+        const v = Number(e.target.value);
+        document.getElementById("set-nl-val").textContent = `${v}%`;
+        ipc("set_night_light", { strength: v });
+      };
       document.getElementById("set-oled-toggle").onclick = () => {
         const next = !state.config.oled_dim_enabled;
         state.config.oled_dim_enabled = next;
@@ -787,6 +1113,14 @@
       };
 
       // Mouse
+      document.getElementById("set-mouse-mode").onclick = (e) => {
+        const btn = e.target.closest("[data-onboard]");
+        if (!btn) return;
+        const onboard = btn.dataset.onboard === "true";
+        state.mouse.onboard_mode = onboard;
+        renderSettings();
+        ipc("set_mouse_mode", { onboard });
+      };
       document.getElementById("set-mouse-profiles").onclick = (e) => {
         const btn = e.target.closest("[data-slot]");
         if (!btn) return;
@@ -978,6 +1312,12 @@
         state.config.show_osd = next;
         renderSettings();
         ipc("update_config", { patch: { show_osd: next } });
+      };
+      document.getElementById("btn-save-key").onclick = () => {
+        const key = document.getElementById("inp-gemini-key").value.trim();
+        if (state) state.config.gemini_api_key = key;
+        ipc("update_config", { patch: { gemini_api_key: key } });
+        showToast(key ? "Saved API key locally" : "Cleared API key");
       };
       document.getElementById("btn-open-config").onclick = () => ipc("open_config_folder");
       document.getElementById("btn-quit-app").onclick = () => ipc("quit");

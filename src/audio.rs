@@ -378,6 +378,30 @@ fn inspect_xm6_status(outputs: &[AudioEndpoint], inputs: &[AudioEndpoint]) -> Xm
     }
 }
 
+fn clean_bt_friendly_name(raw: &str) -> String {
+    // Strip Windows indirect driver resource strings like:
+    // "@System32\drivers\bthhfenum.sys,#2;%1%0 ;(WH-1000XM6)" -> "WH-1000XM6"
+    let mut s = raw.trim().to_string();
+    if s.starts_with('@') {
+        if let Some(idx) = s.rfind(';') {
+            s = s[idx + 1..].trim().to_string();
+        }
+    }
+    if s.starts_with('(') && s.ends_with(')') && s.len() > 2 {
+        s = s[1..s.len() - 1].trim().to_string();
+    }
+    s = s
+        .replace(" Hands-Free AG Audio", "")
+        .replace(" Hands-Free", "")
+        .trim()
+        .to_string();
+    if s.is_empty() {
+        "Bluetooth Audio".into()
+    } else {
+        s
+    }
+}
+
 fn find_bt_hands_free_device() -> (String, Option<String>, Option<String>) {
     // Check BTHHFENUM\BTHHFPAUDIO entries in registry for any connected Bluetooth headset
     unsafe {
@@ -394,14 +418,14 @@ fn find_bt_hands_free_device() -> (String, Option<String>, Option<String>) {
                     let config_flags = reg_read_dword(h_inst, "ConfigFlags").unwrap_or(0);
                     let _ = RegCloseKey(h_inst);
                     if !friendly.is_empty() {
-                        let clean_name = friendly.replace(" Hands-Free", "").trim().to_string();
+                        let clean_name = clean_bt_friendly_name(&friendly);
                         let inst_id = format!(r"BTHHFENUM\BTHHFPAUDIO\{}", sk);
                         let state = if (config_flags & 0x1) != 0 {
                             "disabled".to_string()
                         } else {
                             "enabled".to_string()
                         };
-                        if friendly.contains("WH-1000") {
+                        if clean_name.contains("WH-1000") {
                             let _ = RegCloseKey(h_base);
                             return (state, Some(inst_id), Some(clean_name));
                         }
