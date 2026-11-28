@@ -33,16 +33,20 @@ use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE,
 };
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
     INFINITE,
 };
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowLongW, IsChild, SetForegroundWindow, SetWindowLongW,
-    SetWindowPos, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, HWND_TOPMOST, SPI_GETWORKAREA,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    WS_EX_TOOLWINDOW,
+    GetForegroundWindow, GetWindowLongW, GetWindowRect, IsChild, SetForegroundWindow,
+    SetWindowLongW, SetWindowPos, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, GWL_STYLE,
+    HWND_TOPMOST, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_EX_TOOLWINDOW,
+    WS_THICKFRAME,
 };
 use wry::http::Response;
 use wry::{WebContext, WebView, WebViewBuilder};
@@ -227,6 +231,53 @@ fn spawn_wake_listener(proxy: EventLoopProxy<UserEvent>) {
             }
         }
     });
+}
+
+fn set_window_maximized_exact(window: &Window, maximize: bool, saved: &mut Option<RECT>) {
+    let hwnd = HWND(window.hwnd() as *mut _);
+    unsafe {
+        if maximize {
+            let mut cur = RECT::default();
+            if GetWindowRect(hwnd, &mut cur).is_ok() {
+                *saved = Some(cur);
+            }
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                let r = mi.rcWork;
+                let style = GetWindowLongW(hwnd, GWL_STYLE);
+                SetWindowLongW(hwnd, GWL_STYLE, style & !(WS_THICKFRAME.0 as i32));
+                set_window_corners(window, false);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                );
+            }
+        } else {
+            let style = GetWindowLongW(hwnd, GWL_STYLE);
+            SetWindowLongW(hwnd, GWL_STYLE, style | (WS_THICKFRAME.0 as i32));
+            set_window_corners(window, true);
+            if let Some(r) = saved.take() {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                );
+            }
+        }
+    }
 }
 
 fn bring_window_to_front(window: &Window, topmost: bool) {
@@ -764,7 +815,7 @@ fn main() {
     let settings_id = settings_win.id();
     let mut flyout_visible = false;
     let mut is_maximized = false;
-    let mut saved_normal_rect: Option<(LogicalPosition<f64>, LogicalSize<f64>)> = None;
+    let mut saved_normal_rect: Option<RECT> = None;
     let mut last_flyout_show = Instant::now() - Duration::from_secs(5);
     let mut last_flyout_blur = Instant::now() - Duration::from_secs(5);
 
@@ -1228,23 +1279,18 @@ fn main() {
                         }
                         "drag_settings" => {
                             if is_maximized {
-                                // Restore to normal size cleanly if dragged from maximized
                                 is_maximized = false;
-                                set_window_corners(&settings_win, true);
-                                if let Some((_, sz)) = saved_normal_rect {
-                                    settings_win.set_inner_size(sz);
-                                } else {
-                                    settings_win.set_inner_size(LogicalSize::new(main_w, main_h));
-                                }
+                                set_window_maximized_exact(&settings_win, false, &mut saved_normal_rect);
+                                push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                             }
                             let _ = settings_win.drag_window();
                         }
                         "center_settings" => {
                             if is_maximized {
                                 is_maximized = false;
-                                set_window_corners(&settings_win, true);
-                                settings_win.set_inner_size(LogicalSize::new(main_w, main_h));
+                                set_window_maximized_exact(&settings_win, false, &mut saved_normal_rect);
                             }
+                            settings_win.set_inner_size(LogicalSize::new(main_w, main_h));
                             center_window_on_work_area(&settings_win, main_w, main_h);
                             push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                         }
@@ -1258,31 +1304,8 @@ fn main() {
                             }
                         }
                         "toggle_max_settings" => {
-                            if !is_maximized {
-                                let scale = settings_win.scale_factor();
-                                let cur_pos = settings_win
-                                    .outer_position()
-                                    .map(|p| p.to_logical::<f64>(scale))
-                                    .unwrap_or(LogicalPosition::new(100.0, 100.0));
-                                let cur_sz = settings_win.inner_size().to_logical::<f64>(scale);
-                                saved_normal_rect = Some((cur_pos, cur_sz));
-
-                                let (wl, wt, wr, wb) = get_work_area(&settings_win);
-                                set_window_corners(&settings_win, false);
-                                settings_win.set_outer_position(LogicalPosition::new(wl, wt));
-                                settings_win.set_inner_size(LogicalSize::new(wr - wl, wb - wt));
-                                is_maximized = true;
-                            } else {
-                                set_window_corners(&settings_win, true);
-                                if let Some((pos, sz)) = saved_normal_rect {
-                                    settings_win.set_outer_position(pos);
-                                    settings_win.set_inner_size(sz);
-                                } else {
-                                    settings_win.set_inner_size(LogicalSize::new(main_w, main_h));
-                                    center_window_on_work_area(&settings_win, main_w, main_h);
-                                }
-                                is_maximized = false;
-                            }
+                            is_maximized = !is_maximized;
+                            set_window_maximized_exact(&settings_win, is_maximized, &mut saved_normal_rect);
                             push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                         }
                         "switch_to_flyout" => {
