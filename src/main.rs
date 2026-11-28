@@ -4,6 +4,7 @@ mod audio;
 mod config;
 mod controller;
 mod gamemode;
+mod hdr;
 mod hotkeys;
 mod hotplug;
 mod monitor;
@@ -15,8 +16,8 @@ mod startup;
 mod tray;
 mod vibrance;
 
-use config::{default_profiles, AppConfig, GameModeConfig, ProfileConfig};
-use gamemode::{DesktopSnapshot, GameModeStatus};
+use config::{default_profiles, AppConfig, ProfileConfig};
+use gamemode::{DesktopSnapshot, DetectedGame, GameModeStatus};
 use global_hotkey::GlobalHotKeyEvent;
 use hotkeys::HotkeyController;
 use monitor::MonitorController;
@@ -68,7 +69,7 @@ pub enum UserEvent {
     Hotkey(u32),
     DeviceHotplug,
     HwStateUpdated(Option<String>),
-    GameModeTick(Option<String>),
+    GameModeTick(Option<DetectedGame>),
 }
 
 enum HwCommand {
@@ -87,13 +88,13 @@ enum HwCommand {
     SetPointerSpeed { speed: u32 },
     SetPointerAccel { enabled: bool },
     SetNightLight { enabled: Option<bool>, strength: Option<u8>, show_osd: bool },
+    SetHdr { enabled: bool, show_osd: bool },
     SetVibrance { level: i32 },
     SetPowerPlan { guid: String },
     SetScreenTimeout { seconds: u32 },
-    ApplyProfile { profile: ProfileConfig, show_osd: bool },
+    ApplyProfile { profile: ProfileConfig, osd_label: Option<String>, show_osd: bool },
     ResetDisplayDefaults { show_osd: bool },
     StopOverlappingApp { exe: String, name: String },
-    ApplyGameProfile { gm: GameModeConfig, label: String, show_osd: bool },
     RestoreDesktopProfile { snap: DesktopSnapshot, show_osd: bool },
 }
 
@@ -101,6 +102,7 @@ enum HwCommand {
 struct CachedHw {
     monitors: Vec<monitor::MonitorInfo>,
     night_light: nightlight::NightLightState,
+    hdr: hdr::HdrState,
     vibrance: vibrance::VibranceState,
     power: power::PowerState,
     controllers: Vec<controller::ControllerInfo>,
@@ -115,6 +117,7 @@ struct FullState {
     config: AppConfig,
     monitors: Vec<monitor::MonitorInfo>,
     night_light: nightlight::NightLightState,
+    hdr: hdr::HdrState,
     vibrance: vibrance::VibranceState,
     power: power::PowerState,
     controllers: Vec<controller::ControllerInfo>,
@@ -348,6 +351,7 @@ fn push_cached_state(
         config: cfg.clone(),
         monitors: hw.monitors,
         night_light: hw.night_light,
+        hdr: hw.hdr,
         vibrance: hw.vibrance,
         power: hw.power,
         controllers: hw.controllers,
@@ -378,12 +382,14 @@ fn push_toast(settings_wv: &WebView, msg: &str) {
 
 fn spawn_game_watcher(
     custom_exes: Arc<Mutex<Vec<String>>>,
+    comp_exes: Arc<Mutex<Vec<String>>>,
     proxy: EventLoopProxy<UserEvent>,
 ) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(2500));
         let exes = custom_exes.lock().unwrap().clone();
-        let detected = gamemode::detect_foreground_game(&exes);
+        let comp = comp_exes.lock().unwrap().clone();
+        let detected = gamemode::detect_foreground_game(&exes, &comp);
         let _ = proxy.send_event(UserEvent::GameModeTick(detected));
     });
 }
@@ -411,6 +417,7 @@ fn spawn_hw_worker(
                         mon_ctrl.get_cached()
                     };
                     let nl = nightlight::get_night_light_state();
+                    let hdr_st = hdr::get_hdr_state();
                     let vib = vibrance::get_vibrance_state();
                     let pwr = power::get_power_state();
                     let ctrls = controller::get_controllers();
@@ -421,6 +428,7 @@ fn spawn_hw_worker(
                     if let Ok(mut g) = cache.lock() {
                         g.monitors = monitors;
                         g.night_light = nl;
+                        g.hdr = hdr_st;
                         g.vibrance = vib;
                         g.power = pwr;
                         g.controllers = ctrls;
@@ -584,6 +592,22 @@ fn spawn_hw_worker(
                     }
                     let _ = proxy.send_event(UserEvent::HwStateUpdated(None));
                 }
+                HwCommand::SetHdr { enabled, show_osd } => {
+                    let toast = match hdr::set_hdr_enabled(enabled) {
+                        Ok(en) => {
+                            let st = hdr::get_hdr_state();
+                            if let Ok(mut g) = cache.lock() {
+                                g.hdr = st;
+                            }
+                            if show_osd {
+                                overlay::show_osd(if en { "HDR  On" } else { "HDR  Off" });
+                            }
+                            Some(if en { "Windows HDR enabled".into() } else { "Windows HDR disabled (SDR)".into() })
+                        }
+                        Err(e) => Some(e),
+                    };
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(toast));
+                }
                 HwCommand::SetVibrance { level } => {
                     let toast = match vibrance::set_vibrance_level(level) {
                         Ok(applied) => {
@@ -627,7 +651,10 @@ fn spawn_hw_worker(
                     };
                     let _ = proxy.send_event(UserEvent::HwStateUpdated(toast));
                 }
-                HwCommand::ApplyProfile { profile, show_osd } => {
+                HwCommand::ApplyProfile { profile, osd_label, show_osd } => {
+                    if let Some(hdr_en) = profile.hdr {
+                        let _ = hdr::set_hdr_enabled(hdr_en);
+                    }
                     if let Some(b) = profile.brightness {
                         let clamped = mon_ctrl.set_brightness("all", b);
                         if let Ok(mut g) = cache.lock() {
@@ -715,22 +742,23 @@ fn spawn_hw_worker(
                         }
                     }
                     let nl = nightlight::get_night_light_state();
+                    let hdr_st = hdr::get_hdr_state();
                     let aud = audio::get_audio_state();
                     let pwr = power::get_power_state();
                     if let Ok(mut g) = cache.lock() {
                         g.night_light = nl;
+                        g.hdr = hdr_st;
                         g.audio = aud;
                         g.power = pwr;
                     }
+                    let banner = osd_label.unwrap_or_else(|| format!("Profile · {}", profile.name));
                     if show_osd {
-                        overlay::show_osd(&format!("Profile · {}", profile.name));
+                        overlay::show_osd(&banner);
                     }
-                    let _ = proxy.send_event(UserEvent::HwStateUpdated(Some(format!(
-                        "{} profile applied",
-                        profile.name
-                    ))));
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(Some(banner)));
                 }
                 HwCommand::ResetDisplayDefaults { show_osd } => {
+                    let _ = hdr::set_hdr_enabled(false);
                     let b = mon_ctrl.set_brightness("all", 65);
                     let c = mon_ctrl.set_contrast("all", 50);
                     let s = mon_ctrl.set_sharpness("all", 5);
@@ -740,6 +768,7 @@ fn spawn_hw_worker(
                     let _ = nightlight::set_night_light_strength(45);
                     let _ = mouse::set_enhance_pointer_precision(false);
                     let nl = nightlight::get_night_light_state();
+                    let hdr_st = hdr::get_hdr_state();
                     let vib = vibrance::get_vibrance_state();
                     if let Ok(mut g) = cache.lock() {
                         for m in &mut g.monitors {
@@ -753,6 +782,7 @@ fn spawn_hw_worker(
                             }
                         }
                         g.night_light = nl;
+                        g.hdr = hdr_st;
                         g.vibrance = vib;
                         g.mouse.enhance_pointer_precision = false;
                     }
@@ -760,7 +790,7 @@ fn spawn_hw_worker(
                         overlay::show_osd("Reset to Defaults");
                     }
                     let _ = proxy.send_event(UserEvent::HwStateUpdated(Some(
-                        "Restored safe display, color, and profile defaults".into(),
+                        "Restored safe display, HDR, color, and profile defaults".into(),
                     )));
                 }
                 HwCommand::SetPointerSpeed { speed } => {
@@ -788,55 +818,10 @@ fn spawn_hw_worker(
                         name
                     ))));
                 }
-                HwCommand::ApplyGameProfile { gm, label, show_osd } => {
-                    if let Some(b) = gm.brightness {
-                        let clamped = mon_ctrl.set_brightness("all", b);
-                        if let Ok(mut g) = cache.lock() {
-                            for m in &mut g.monitors {
-                                m.brightness = clamped;
-                            }
-                        }
-                    }
-                    if gm.disable_oled_dim {
-                        overlay::set_oled_dim(false, 0);
-                    }
-                    if let Some(dpi) = gm.mouse_dpi {
-                        if mouse::set_mouse_dpi(dpi, dpi, None).is_ok() {
-                            if let Ok(mut g) = cache.lock() {
-                                g.mouse.dpi_x = Some(dpi);
-                                g.mouse.dpi_y = Some(dpi);
-                            }
-                        }
-                    }
-                    if let Some(hz) = gm.mouse_polling_hz {
-                        if mouse::set_polling_rate(hz).is_ok() {
-                            if let Ok(mut g) = cache.lock() {
-                                g.mouse.polling_hz = Some(hz);
-                            }
-                        }
-                    }
-                    match gm.audio_mode.as_str() {
-                        "stereo_safe" => {
-                            let _ = audio::set_endpoint_mute(true, true);
-                        }
-                        "comms_live" => {
-                            let _ = audio::set_endpoint_mute(true, false);
-                        }
-                        _ => {}
-                    }
-                    let aud = audio::get_audio_state();
-                    if let Ok(mut g) = cache.lock() {
-                        g.audio = aud;
-                    }
-                    if show_osd {
-                        overlay::show_osd(&format!("Game Mode · {}", label));
-                    }
-                    let _ = proxy.send_event(UserEvent::HwStateUpdated(Some(format!(
-                        "Game Mode active ({})",
-                        label
-                    ))));
-                }
                 HwCommand::RestoreDesktopProfile { snap, show_osd } => {
+                    if let Some(hdr_en) = snap.hdr_enabled {
+                        let _ = hdr::set_hdr_enabled(hdr_en);
+                    }
                     if let Some(b) = snap.brightness {
                         let clamped = mon_ctrl.set_brightness("all", b);
                         if let Ok(mut g) = cache.lock() {
@@ -844,6 +829,37 @@ fn spawn_hw_worker(
                                 m.brightness = clamped;
                             }
                         }
+                    }
+                    if let Some(c) = snap.contrast {
+                        let clamped = mon_ctrl.set_contrast("all", c);
+                        if let Ok(mut g) = cache.lock() {
+                            for m in &mut g.monitors {
+                                m.contrast = clamped;
+                            }
+                        }
+                    }
+                    if let Some(s) = snap.sharpness {
+                        let clamped = mon_ctrl.set_sharpness("all", s);
+                        if let Ok(mut g) = cache.lock() {
+                            for m in &mut g.monitors {
+                                if m.sharpness.is_some() {
+                                    m.sharpness = Some(clamped);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(cp) = snap.color_preset {
+                        mon_ctrl.set_color_preset("all", cp);
+                    }
+                    if let Some(vib) = snap.vibrance {
+                        if let Ok(applied) = vibrance::set_vibrance_level(vib) {
+                            if let Ok(mut g) = cache.lock() {
+                                g.vibrance.level = applied;
+                            }
+                        }
+                    }
+                    if let Some(nl_en) = snap.night_light_enabled {
+                        let _ = nightlight::set_night_light_enabled(nl_en);
                     }
                     if let Some(dpi) = snap.mouse_dpi {
                         if mouse::set_mouse_dpi(dpi, dpi, None).is_ok() {
@@ -860,18 +876,28 @@ fn spawn_hw_worker(
                             }
                         }
                     }
+                    if let Some(accel) = snap.mouse_accel {
+                        let _ = mouse::set_enhance_pointer_precision(accel);
+                        if let Ok(mut g) = cache.lock() {
+                            g.mouse.enhance_pointer_precision = accel;
+                        }
+                    }
                     if let Some(muted) = snap.mic_muted {
                         let _ = audio::set_endpoint_mute(true, muted);
                     }
+                    let nl = nightlight::get_night_light_state();
+                    let hdr_st = hdr::get_hdr_state();
                     let aud = audio::get_audio_state();
                     if let Ok(mut g) = cache.lock() {
+                        g.night_light = nl;
+                        g.hdr = hdr_st;
                         g.audio = aud;
                     }
                     if show_osd {
                         overlay::show_osd("Desktop Profile Restored");
                     }
                     let _ = proxy.send_event(UserEvent::HwStateUpdated(Some(
-                        "Restored desktop profile".into(),
+                        "Restored previous profile".into(),
                     )));
                 }
             }
@@ -902,11 +928,20 @@ fn attach_app_protocol(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
 
 fn capture_snapshot(cache: &Arc<Mutex<CachedHw>>, cfg: &AppConfig) -> DesktopSnapshot {
     let hw = cache.lock().unwrap();
+    let mon = hw.monitors.first();
     DesktopSnapshot {
-        brightness: hw.monitors.first().map(|m| m.brightness),
+        previous_profile: cfg.active_profile.clone(),
+        brightness: mon.map(|m| m.brightness),
+        contrast: mon.map(|m| m.contrast),
+        sharpness: mon.and_then(|m| m.sharpness),
+        color_preset: mon.and_then(|m| m.color_preset),
+        vibrance: if hw.vibrance.supported { Some(hw.vibrance.level) } else { None },
+        hdr_enabled: if hw.hdr.supported { Some(hw.hdr.enabled) } else { None },
+        night_light_enabled: if hw.night_light.supported { Some(hw.night_light.enabled) } else { None },
         oled_dim_enabled: cfg.oled_dim_enabled,
         mouse_dpi: hw.mouse.dpi_x,
         mouse_polling_hz: hw.mouse.polling_hz,
+        mouse_accel: Some(hw.mouse.enhance_pointer_precision),
         mic_muted: if hw.audio.inputs.is_empty() {
             None
         } else {
@@ -943,6 +978,7 @@ fn main() {
     let initial_hw = CachedHw {
         monitors: mon_ctrl.get_cached(),
         night_light: nightlight::get_night_light_state(),
+        hdr: hdr::get_hdr_state(),
         vibrance: vibrance::get_vibrance_state(),
         power: power::get_power_state(),
         controllers: controller::get_controllers(),
@@ -953,6 +989,7 @@ fn main() {
     };
     let hw_cache = Arc::new(Mutex::new(initial_hw));
     let custom_game_exes = Arc::new(Mutex::new(cfg.game_mode.custom_exes.clone()));
+    let comp_game_exes = Arc::new(Mutex::new(cfg.game_mode.competitive_exes.clone()));
 
     let mut hk_ctrl = HotkeyController::new().ok();
     let mut hk_errors = hk_ctrl
@@ -966,7 +1003,7 @@ fn main() {
     spawn_wake_listener(proxy.clone());
     tray::init_tray(proxy.clone());
     hotplug::init_hotplug(proxy.clone());
-    spawn_game_watcher(custom_game_exes.clone(), proxy.clone());
+    spawn_game_watcher(custom_game_exes.clone(), comp_game_exes.clone(), proxy.clone());
     let hw_tx = spawn_hw_worker(mon_ctrl.clone(), hw_cache.clone(), proxy.clone());
 
     let p_hk = proxy.clone();
@@ -984,8 +1021,8 @@ fn main() {
     let mut web_ctx = WebContext::new(Some(web_data_dir));
 
     // 1. Compact Tray Flyout Widget
-    let flyout_w = 376.0;
-    let flyout_h = 418.0;
+    let flyout_w = 392.0;
+    let flyout_h = 422.0;
     let bg_rgba = if cfg.theme == "light" {
         (255, 255, 255, 255)
     } else {
@@ -1052,6 +1089,7 @@ fn main() {
         active: false,
         manual: false,
         detected_game: None,
+        active_profile_id: None,
     };
     let mut desktop_snapshot: Option<DesktopSnapshot> = None;
     let mut game_absent_ticks: u8 = 0;
@@ -1137,30 +1175,53 @@ fn main() {
     let toggle_game_mode = |enable: bool,
                             manual: bool,
                             label: String,
-                            cfg: &AppConfig,
+                            is_competitive: bool,
+                            cfg: &mut AppConfig,
                             hw_cache: &Arc<Mutex<CachedHw>>,
                             gm_status: &mut GameModeStatus,
                             snap_slot: &mut Option<DesktopSnapshot>,
                             hw_tx: &mpsc::Sender<HwCommand>| {
         if enable && !gm_status.active {
             *snap_slot = Some(capture_snapshot(hw_cache, cfg));
+            let target_id = if is_competitive && cfg.game_mode.auto_competitive_fps {
+                "competitive"
+            } else {
+                cfg.game_mode.default_profile.as_str()
+            };
+            let prof = cfg
+                .profiles
+                .iter()
+                .find(|p| p.id == target_id)
+                .or_else(|| cfg.profiles.iter().find(|p| p.id == "gaming"))
+                .or_else(|| cfg.profiles.first())
+                .cloned();
             gm_status.active = true;
             gm_status.manual = manual;
             gm_status.detected_game = Some(label.clone());
-            let _ = hw_tx.send(HwCommand::ApplyGameProfile {
-                gm: cfg.game_mode.clone(),
-                label,
-                show_osd: cfg.show_osd,
-            });
+            if let Some(p) = prof {
+                gm_status.active_profile_id = Some(p.id.clone());
+                cfg.active_profile = p.id.clone();
+                if let Some(dim) = p.oled_dim {
+                    cfg.oled_dim_enabled = dim;
+                    overlay::set_oled_dim(cfg.oled_dim_enabled, cfg.oled_dim_level);
+                }
+                let osd = format!("Game Mode · {} ({})", label, p.name);
+                let _ = hw_tx.send(HwCommand::ApplyProfile {
+                    profile: p,
+                    osd_label: Some(osd),
+                    show_osd: cfg.show_osd,
+                });
+            }
         } else if !enable && gm_status.active {
             gm_status.active = false;
             gm_status.manual = false;
             gm_status.detected_game = None;
+            gm_status.active_profile_id = None;
             if cfg.game_mode.restore_on_exit {
                 if let Some(snap) = snap_slot.take() {
-                    if snap.oled_dim_enabled {
-                        overlay::set_oled_dim(true, cfg.oled_dim_level);
-                    }
+                    cfg.active_profile = snap.previous_profile.clone();
+                    cfg.oled_dim_enabled = snap.oled_dim_enabled;
+                    overlay::set_oled_dim(snap.oled_dim_enabled, cfg.oled_dim_level);
                     let _ = hw_tx.send(HwCommand::RestoreDesktopProfile {
                         snap,
                         show_osd: cfg.show_osd,
@@ -1217,14 +1278,15 @@ fn main() {
                     return;
                 }
                 match detected {
-                    Some(game_name) => {
+                    Some(game) => {
                         game_absent_ticks = 0;
                         if !gm_status.active {
                             toggle_game_mode(
                                 true,
                                 false,
-                                game_name,
-                                &cfg,
+                                game.name,
+                                game.is_competitive,
+                                &mut cfg,
                                 &hw_cache,
                                 &mut gm_status,
                                 &mut desktop_snapshot,
@@ -1242,8 +1304,6 @@ fn main() {
                         }
                     }
                     None => {
-                        // Only auto-exit if Game Mode was auto-triggered (not manually pinned)
-                        // and the game has been unfocused/closed for 2 consecutive ticks (~5s)
                         if gm_status.active && !gm_status.manual {
                             game_absent_ticks = game_absent_ticks.saturating_add(1);
                             if game_absent_ticks >= 2 {
@@ -1252,7 +1312,8 @@ fn main() {
                                     false,
                                     false,
                                     String::new(),
-                                    &cfg,
+                                    false,
+                                    &mut cfg,
                                     &hw_cache,
                                     &mut gm_status,
                                     &mut desktop_snapshot,
@@ -1444,6 +1505,13 @@ fn main() {
                             }
                             push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                         }
+                        "toggle_hdr" => {
+                            let cur = hw_cache.lock().unwrap().hdr.enabled;
+                            let _ = hw_tx.send(HwCommand::SetHdr {
+                                enabled: !cur,
+                                show_osd: cfg.show_osd,
+                            });
+                        }
                         "toggle_night_light" => {
                             let cur = hw_cache.lock().unwrap().night_light.enabled;
                             let _ = hw_tx.send(HwCommand::SetNightLight {
@@ -1480,6 +1548,7 @@ fn main() {
                                 let _ = cfg.save();
                                 let _ = hw_tx.send(HwCommand::ApplyProfile {
                                     profile: prof,
+                                    osd_label: None,
                                     show_osd: cfg.show_osd,
                                 });
                                 push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
@@ -1491,7 +1560,8 @@ fn main() {
                                 next,
                                 next,
                                 "Manual".into(),
-                                &cfg,
+                                false,
+                                &mut cfg,
                                 &hw_cache,
                                 &mut gm_status,
                                 &mut desktop_snapshot,
@@ -1596,7 +1666,8 @@ fn main() {
                                 next,
                                 next,
                                 "Manual".into(),
-                                &cfg,
+                                false,
+                                &mut cfg,
                                 &hw_cache,
                                 &mut gm_status,
                                 &mut desktop_snapshot,
@@ -1612,20 +1683,22 @@ fn main() {
                                 if let Some(b) = p.get("restore_on_exit").and_then(|x| x.as_bool()) {
                                     cfg.game_mode.restore_on_exit = b;
                                 }
-                                if let Some(b) = p.get("disable_oled_dim").and_then(|x| x.as_bool()) {
-                                    cfg.game_mode.disable_oled_dim = b;
+                                if let Some(s) = p.get("default_profile").and_then(|x| x.as_str()) {
+                                    cfg.game_mode.default_profile = s.to_string();
                                 }
-                                if let Some(val) = p.get("brightness") {
-                                    cfg.game_mode.brightness = val.as_u64().map(|n| n as u32);
+                                if let Some(b) = p.get("auto_competitive_fps").and_then(|x| x.as_bool()) {
+                                    cfg.game_mode.auto_competitive_fps = b;
                                 }
-                                if let Some(val) = p.get("mouse_dpi") {
-                                    cfg.game_mode.mouse_dpi = val.as_u64().map(|n| n as u16);
-                                }
-                                if let Some(val) = p.get("mouse_polling_hz") {
-                                    cfg.game_mode.mouse_polling_hz = val.as_u64().map(|n| n as u16);
-                                }
-                                if let Some(s) = p.get("audio_mode").and_then(|x| x.as_str()) {
-                                    cfg.game_mode.audio_mode = s.to_string();
+                                if let Some(arr) = p.get("competitive_exes").and_then(|x| x.as_array()) {
+                                    let list: Vec<String> = arr
+                                        .iter()
+                                        .filter_map(|i| i.as_str().map(|s| s.trim().to_string()))
+                                        .filter(|s| !s.is_empty())
+                                        .collect();
+                                    cfg.game_mode.competitive_exes = list.clone();
+                                    if let Ok(mut g) = comp_game_exes.lock() {
+                                        *g = list;
+                                    }
                                 }
                                 if let Some(arr) = p.get("custom_exes").and_then(|x| x.as_array()) {
                                     let list: Vec<String> = arr
@@ -1641,6 +1714,13 @@ fn main() {
                                 let _ = cfg.save();
                                 push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                             }
+                        }
+                        "set_hdr" => {
+                            let en = v.get("enabled").and_then(|b| b.as_bool()).unwrap_or(false);
+                            let _ = hw_tx.send(HwCommand::SetHdr {
+                                enabled: en,
+                                show_osd: false,
+                            });
                         }
                         "set_brightness" => {
                             let id = v.get("monitor_id").and_then(|s| s.as_str()).unwrap_or("all");
@@ -1721,6 +1801,7 @@ fn main() {
                                     let _ = cfg.save();
                                     let _ = hw_tx.send(HwCommand::ApplyProfile {
                                         profile: prof,
+                                        osd_label: None,
                                         show_osd: cfg.show_osd,
                                     });
                                     push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
@@ -1747,6 +1828,9 @@ fn main() {
                                     }
                                     if let Some(val) = p.get("vibrance") {
                                         prof.vibrance = val.as_i64().map(|n| (n as i32).clamp(0, 100));
+                                    }
+                                    if let Some(val) = p.get("hdr") {
+                                        prof.hdr = val.as_bool();
                                     }
                                     if let Some(val) = p.get("night_light") {
                                         prof.night_light = val.as_bool();

@@ -52,6 +52,7 @@
             <button class="chip" data-bright="100">100%</button>
           </div>
           <div class="pill-group">
+            <button class="chip hidden" id="fly-hdr-btn" title="Windows HDR (Win+Alt+B)">HDR</button>
             <button class="chip" id="fly-night-light-btn" title="Windows Night Light (Ctrl+Alt+N)">Night</button>
             <button class="chip" id="fly-oled-dim-btn" title="OLED Extra Dim (Ctrl+Alt+H)">Dim</button>
           </div>
@@ -144,6 +145,7 @@
             <button class="menu-item" data-nav-tab="gamemode"><span>Game Mode</span><span class="menu-kbd">Ctrl+5</span></button>
             <div class="menu-sep"></div>
             <button class="menu-item" data-menu-cmd="toggle_game_mode"><span>Toggle Game Mode</span><span class="menu-kbd">Ctrl+Alt+G</span></button>
+            <button class="menu-item" data-menu-cmd="toggle_hdr"><span>Toggle Windows HDR</span><span class="menu-kbd">Ctrl+Alt+B</span></button>
             <button class="menu-item" data-menu-cmd="toggle_night_light"><span>Toggle Night Light</span><span class="menu-kbd">Ctrl+Alt+N</span></button>
             <button class="menu-item" data-menu-cmd="toggle_oled_dim"><span>Toggle OLED Extra Dim</span><span class="menu-kbd">Ctrl+Alt+H</span></button>
             <button class="menu-item" data-menu-cmd="toggle_mic_mute"><span>Toggle Mic Mute</span><span class="menu-kbd">Ctrl+Alt+M</span></button>
@@ -274,7 +276,7 @@
             <div class="page-head-row">
               <div>
                 <h1 class="page-title">Profiles</h1>
-                <p class="page-subtitle">Pre-tuned 1-click setups for Desktop, Competitive gaming, Cinema, and Night — customize any setting or reset safely anytime.</p>
+                <p class="page-subtitle">Pre-tuned 1-click setups for Desktop, Gaming (Story/HDR), Competitive FPS, Cinema, and Night — customize anything or reset safely anytime.</p>
               </div>
               <button class="btn sm" id="btn-reset-defaults" title="Restore safe neutral display, vibrance, and profile defaults">
                 <span class="ic sm" data-ic="rotate_ccw"></span>
@@ -327,6 +329,19 @@
                     <option value="5">6500K Normal</option>
                     <option value="7">8200K Cool</option>
                     <option value="11">User Preset</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row" id="pe-hdr-row">
+                <div class="setting-info">
+                  <div class="setting-title">Windows HDR</div>
+                  <div class="setting-desc">Enable HDR for OLED Gaming &amp; Cinema, or SDR for Desktop &amp; Competitive vibrance</div>
+                </div>
+                <div class="setting-control">
+                  <select class="select" id="pe-hdr" style="width:155px;">
+                    <option value="">Keep current</option>
+                    <option value="true">HDR On</option>
+                    <option value="false">SDR (HDR Off)</option>
                   </select>
                 </div>
               </div>
@@ -504,6 +519,22 @@
 
             <div class="section-label">Connected Monitors</div>
             <div class="group-card" id="set-monitors-list"></div>
+
+            <div id="hdr-section" class="hidden">
+              <div class="section-label">High Dynamic Range</div>
+              <div class="group-card">
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-title">Windows HDR</div>
+                    <div class="setting-desc">Direct mirror of Windows HDR (same as Win+Alt+B or Ctrl+Alt+B)</div>
+                  </div>
+                  <div class="setting-control">
+                    <span class="badge" id="set-hdr-badge"><span class="dot"></span>SDR</span>
+                    <div class="toggle" id="set-hdr-toggle"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
 
             <div id="vibrance-section" class="hidden">
               <div class="section-label">Competitive &amp; Color (NVIDIA)</div>
@@ -767,8 +798,16 @@
 
           <!-- TAB: GAME MODE -->
           <section class="tab-page hidden" id="tab-gamemode">
-            <h1 class="page-title">Game Mode</h1>
-            <p class="page-subtitle">Automatically tune display brightness, mouse polling/DPI, and audio when a game launches — then restore your desktop profile on exit.</p>
+            <div class="page-head-row">
+              <div>
+                <h1 class="page-title">Game Mode</h1>
+                <p class="page-subtitle">Automatically switches to your Gaming or Competitive profile when a game launches — and restores your previous setup on exit.</p>
+              </div>
+              <button class="btn sm" id="btn-gm-edit-profiles">
+                <span class="ic sm" data-ic="layers"></span>
+                <span>Edit Profiles</span>
+              </button>
+            </div>
 
             <div class="section-label">Detection</div>
             <div class="group-card">
@@ -785,7 +824,7 @@
               <div class="setting-row">
                 <div class="setting-info">
                   <div class="setting-title">Manual Override</div>
-                  <div class="setting-desc">Activate or exit your Game Mode profile immediately (or press Ctrl+Alt+G)</div>
+                  <div class="setting-desc">Activate or exit Game Mode immediately (or press Ctrl+Alt+G)</div>
                 </div>
                 <div class="setting-control">
                   <button class="btn sm" id="btn-gm-toggle-now">Activate Game Mode</button>
@@ -793,8 +832,8 @@
               </div>
               <div class="setting-row">
                 <div class="setting-info">
-                  <div class="setting-title">Restore Desktop on Exit</div>
-                  <div class="setting-desc">Automatically revert brightness, OLED dim, polling rate, and mic when leaving a game</div>
+                  <div class="setting-title">Restore Previous Setup on Exit</div>
+                  <div class="setting-desc">Automatically revert brightness, HDR, vibrance, Night Light, polling, and mic when leaving a game</div>
                 </div>
                 <div class="setting-control">
                   <div class="toggle" id="gm-restore-toggle"></div>
@@ -802,87 +841,48 @@
               </div>
             </div>
 
-            <div class="section-label">When a Game Launches</div>
+            <div class="section-label">Profile Routing</div>
             <div class="group-card">
               <div class="setting-row">
                 <div class="setting-info">
-                  <div class="setting-title">Display Brightness</div>
-                  <div class="setting-desc">Boost OLED brightness for visibility during gameplay</div>
+                  <div class="setting-title">General &amp; Story Games Profile</div>
+                  <div class="setting-desc">Applied automatically for single-player, RPG, indie, and chill games</div>
                 </div>
                 <div class="setting-control">
-                  <select class="select" id="gm-bright-sel">
-                    <option value="">Keep current</option>
-                    <option value="50">50%</option>
-                    <option value="65">65%</option>
-                    <option value="70">70%</option>
-                    <option value="85">85%</option>
-                    <option value="100">100%</option>
-                  </select>
+                  <select class="select" id="gm-default-prof" style="width:170px;"></select>
                 </div>
               </div>
               <div class="setting-row">
                 <div class="setting-info">
-                  <div class="setting-title">Disable OLED Extra Dim</div>
-                  <div class="setting-desc">Temporarily remove night dim overlay so dark in-game areas stay clear</div>
+                  <div class="setting-title">Auto-Switch to Competitive for FPS Titles</div>
+                  <div class="setting-desc">Uses Competitive profile (SDR + Digital Vibrance + Sharpness) for CS2, Valorant, Apex, Overwatch, CoD, Fortnite, R6, PUBG &amp; Tarkov</div>
                 </div>
                 <div class="setting-control">
-                  <div class="toggle" id="gm-nodim-toggle"></div>
-                </div>
-              </div>
-              <div class="setting-row">
-                <div class="setting-info">
-                  <div class="setting-title">Mouse Polling Rate</div>
-                  <div class="setting-desc">Save battery at 1K Hz on desktop and auto-boost polling while gaming</div>
-                </div>
-                <div class="setting-control">
-                  <select class="select" id="gm-hz-sel">
-                    <option value="">Keep current</option>
-                    <option value="1000">1000 Hz</option>
-                    <option value="2000">2000 Hz</option>
-                    <option value="4000">4000 Hz</option>
-                    <option value="8000">8000 Hz</option>
-                  </select>
-                </div>
-              </div>
-              <div class="setting-row">
-                <div class="setting-info">
-                  <div class="setting-title">Mouse DPI</div>
-                  <div class="setting-desc">Lock a specific gaming sensitivity automatically (Logitech HID++)</div>
-                </div>
-                <div class="setting-control">
-                  <select class="select" id="gm-dpi-sel">
-                    <option value="">Keep current</option>
-                    <option value="400">400 DPI</option>
-                    <option value="800">800 DPI</option>
-                    <option value="1200">1200 DPI</option>
-                    <option value="1600">1600 DPI</option>
-                  </select>
-                </div>
-              </div>
-              <div class="setting-row">
-                <div class="setting-info">
-                  <div class="setting-title">Headset &amp; Microphone</div>
-                  <div class="setting-desc">Control mic behavior when entering a game (works with LE Audio or dedicated mic)</div>
-                </div>
-                <div class="setting-control">
-                  <select class="select" id="gm-audio-sel">
-                    <option value="keep">Keep current</option>
-                    <option value="stereo_safe">Mute mic (protect stereo)</option>
-                    <option value="comms_live">Unmute mic (comms ready)</option>
-                  </select>
+                  <div class="toggle" id="gm-auto-comp-toggle"></div>
                 </div>
               </div>
             </div>
 
-            <div class="section-label">Custom Game Executables</div>
+            <div class="section-label">Custom Executables</div>
             <div class="group-card">
               <div class="setting-row">
                 <div class="setting-info">
-                  <div class="setting-title">Add Executable</div>
+                  <div class="setting-title">Add Competitive FPS Executable</div>
+                  <div class="setting-desc">Always switch to Competitive profile when this executable runs</div>
+                </div>
+                <div class="setting-control">
+                  <input type="text" class="text-input" id="gm-comp-input" placeholder="e.g. arena.exe" />
+                  <button class="btn sm" id="btn-gm-add-comp"><span class="ic sm" data-ic="plus"></span>Add</button>
+                </div>
+              </div>
+              <div class="device-pills hidden" id="gm-comp-list"></div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Add General Game Executable</div>
                   <div class="setting-desc">Optional — add windowed or niche games by filename (e.g. mygame.exe)</div>
                 </div>
                 <div class="setting-control">
-                  <input type="text" class="text-input" id="gm-custom-input" placeholder="e.g. tarkov.exe" />
+                  <input type="text" class="text-input" id="gm-custom-input" placeholder="e.g. stardew.exe" />
                   <button class="btn sm" id="btn-gm-add-exe"><span class="ic sm" data-ic="plus"></span>Add</button>
                 </div>
               </div>

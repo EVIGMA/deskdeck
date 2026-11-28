@@ -8,8 +8,9 @@
 
   const HOTKEY_META = [
     { key: "toggle_flyout", title: "Toggle Quick Panel", desc: "Open or hide the taskbar flyout widget" },
-    { key: "cycle_profile", title: "Cycle Profile", desc: "Step through Desktop, Competitive, Cinema, and Night modes" },
+    { key: "cycle_profile", title: "Cycle Profile", desc: "Step through Desktop, Gaming, Competitive, Cinema, and Night modes" },
     { key: "toggle_game_mode", title: "Toggle Game Mode", desc: "Switch between your Gaming and Desktop hardware profiles" },
+    { key: "toggle_hdr", title: "Toggle Windows HDR", desc: "Switch native Windows HDR on or off (same as Win+Alt+B)" },
     { key: "brightness_up", title: "Brightness Up", desc: "Increase display brightness by step" },
     { key: "brightness_down", title: "Brightness Down", desc: "Decrease display brightness by step" },
     { key: "toggle_oled_dim", title: "Toggle OLED Extra Dim", desc: "Turn late-night black dimming overlay on or off" },
@@ -281,7 +282,7 @@
     // Active Mode / Profile Switcher Strip
     const pStrip = document.getElementById("fly-profile-strip");
     if (pStrip && cfg.profiles) {
-      const shortNames = { desktop: "Desktop", competitive: "Comp", cinema: "Cinema", night: "Night" };
+      const shortNames = { desktop: "Desk", gaming: "Game", competitive: "Comp", cinema: "Film", night: "Night" };
       pStrip.innerHTML = cfg.profiles
         .map((p) => {
           const isAct = cfg.active_profile === p.id;
@@ -306,6 +307,12 @@
     dimRow.classList.toggle("hidden", !cfg.oled_dim_enabled);
     document.getElementById("fly-oled-dim-slider").value = cfg.oled_dim_level;
     document.getElementById("fly-oled-dim-val").textContent = `${cfg.oled_dim_level}%`;
+
+    const hdrBtn = document.getElementById("fly-hdr-btn");
+    if (hdrBtn && state.hdr) {
+      hdrBtn.classList.toggle("hidden", !state.hdr.supported);
+      hdrBtn.classList.toggle("active", state.hdr.enabled);
+    }
 
     const nlBtn = document.getElementById("fly-night-light-btn");
     if (nlBtn && state.night_light) {
@@ -428,7 +435,8 @@
           const isAct = cfg.active_profile === p.id;
           const tags = [];
           if (p.brightness !== null && p.brightness !== undefined) tags.push(`${p.brightness}% Bright`);
-          if (p.vibrance !== null && p.vibrance !== undefined && state.vibrance?.supported) tags.push(`${p.vibrance}% Vib`);
+          if (p.hdr === true) tags.push("HDR");
+          if (p.vibrance !== null && p.vibrance !== undefined && state.vibrance?.supported && p.vibrance !== 50) tags.push(`${p.vibrance}% Vib`);
           if (p.night_light) tags.push("Night Light");
           if (p.mouse_polling_hz) tags.push(`${p.mouse_polling_hz >= 1000 ? p.mouse_polling_hz / 1000 + "K" : p.mouse_polling_hz} Hz`);
           if (p.audio_mode === "stereo_safe") tags.push("Pure Stereo");
@@ -463,6 +471,10 @@
 
       document.getElementById("pe-sharp").value = activeProfObj.sharpness !== null && activeProfObj.sharpness !== undefined ? String(activeProfObj.sharpness) : "";
       document.getElementById("pe-color").value = activeProfObj.color_preset !== null && activeProfObj.color_preset !== undefined ? String(activeProfObj.color_preset) : "";
+      const hdrRow = document.getElementById("pe-hdr-row");
+      if (hdrRow) hdrRow.classList.toggle("hidden", !state.hdr?.supported);
+      document.getElementById("pe-hdr").value =
+        activeProfObj.hdr === true ? "true" : activeProfObj.hdr === false ? "false" : "";
       document.getElementById("pe-nl-toggle").classList.toggle("on", Boolean(activeProfObj.night_light));
       document.getElementById("pe-dim-toggle").classList.toggle("on", Boolean(activeProfObj.oled_dim));
       document.getElementById("pe-dpi").value = activeProfObj.mouse_dpi ? String(activeProfObj.mouse_dpi) : "";
@@ -622,6 +634,18 @@
         .join("");
     }
 
+    // Windows Native HDR
+    const hdrSec = document.getElementById("hdr-section");
+    if (hdrSec && state.hdr) {
+      hdrSec.classList.toggle("hidden", !state.hdr.supported);
+      if (state.hdr.supported) {
+        document.getElementById("set-hdr-toggle").classList.toggle("on", state.hdr.enabled);
+        const hb = document.getElementById("set-hdr-badge");
+        hb.className = "badge " + (state.hdr.enabled ? "accent" : "");
+        hb.innerHTML = `<span class="dot"></span>${state.hdr.enabled ? "HDR Active" : "SDR"}`;
+      }
+    }
+
     // NVIDIA Digital Vibrance
     const vibSec = document.getElementById("vibrance-section");
     if (vibSec && state.vibrance) {
@@ -777,24 +801,43 @@
       document.getElementById("row-companion-apps").classList.add("hidden");
     }
 
-    // --- Game Mode ---
+    // --- Game Mode (Unified Profile-Driven) ---
     const gmBadge = document.getElementById("gm-status-badge");
     if (gms.active) {
       gmBadge.className = "badge ok";
-      gmBadge.innerHTML = `<span class="dot"></span>Active · ${escapeHtml(gms.detected_game || "Manual")}`;
+      const pName = (cfg.profiles || []).find((p) => p.id === gms.active_profile_id)?.name || "Gaming";
+      gmBadge.innerHTML = `<span class="dot"></span>Active · ${escapeHtml(gms.detected_game || "Manual")} (${escapeHtml(pName)})`;
     } else {
       gmBadge.className = "badge";
       gmBadge.innerHTML = `<span class="dot"></span>${gm.auto_detect ? "Watching" : "Off"}`;
     }
     document.getElementById("gm-auto-toggle").classList.toggle("on", gm.auto_detect);
     document.getElementById("gm-restore-toggle").classList.toggle("on", gm.restore_on_exit);
-    document.getElementById("gm-nodim-toggle").classList.toggle("on", gm.disable_oled_dim);
+    document.getElementById("gm-auto-comp-toggle").classList.toggle("on", gm.auto_competitive_fps !== false);
     document.getElementById("btn-gm-toggle-now").textContent = gms.active ? "Exit Game Mode" : "Activate Game Mode";
 
-    document.getElementById("gm-bright-sel").value = gm.brightness !== null && gm.brightness !== undefined ? String(gm.brightness) : "";
-    document.getElementById("gm-hz-sel").value = gm.mouse_polling_hz ? String(gm.mouse_polling_hz) : "";
-    document.getElementById("gm-dpi-sel").value = gm.mouse_dpi ? String(gm.mouse_dpi) : "";
-    document.getElementById("gm-audio-sel").value = gm.audio_mode || "keep";
+    const defProfSel = document.getElementById("gm-default-prof");
+    if (defProfSel && cfg.profiles) {
+      defProfSel.innerHTML = cfg.profiles
+        .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`)
+        .join("");
+      defProfSel.value = gm.default_profile || "gaming";
+    }
+
+    const compList = document.getElementById("gm-comp-list");
+    if (compList) {
+      if (gm.competitive_exes && gm.competitive_exes.length) {
+        compList.classList.remove("hidden");
+        compList.innerHTML = gm.competitive_exes
+          .map(
+            (exe) =>
+              `<span class="badge accent">${escapeHtml(exe)} <button data-rm-comp="${escapeHtml(exe)}" style="border:none;background:none;color:var(--fg-muted);cursor:pointer;margin-left:3px;">×</button></span>`
+          )
+          .join("");
+      } else {
+        compList.classList.add("hidden");
+      }
+    }
 
     const customList = document.getElementById("gm-custom-list");
     if (gm.custom_exes && gm.custom_exes.length) {
@@ -927,6 +970,12 @@
         ipc("set_brightness", { monitor_id: "all", value: v });
       };
 
+      document.getElementById("fly-hdr-btn").onclick = () => {
+        const next = !state.hdr.enabled;
+        state.hdr.enabled = next;
+        renderFlyout();
+        ipc("set_hdr", { enabled: next });
+      };
       document.getElementById("fly-night-light-btn").onclick = () => {
         const next = !state.night_light.enabled;
         state.night_light.enabled = next;
@@ -1044,10 +1093,12 @@
 
       function buildCatalog() {
         const items = [
-          { title: "Profile: Desktop Mode", sub: "65% brightness, 50% vibrance, 1K Hz balanced setup", ic: "display", run: () => ipc("apply_profile", { id: "desktop" }) },
-          { title: "Profile: Competitive Mode", sub: "100% brightness, 70% Digital Vibrance, crisp sharpness, 2K Hz", ic: "crosshair", run: () => ipc("apply_profile", { id: "competitive" }) },
-          { title: "Profile: Cinema Mode", sub: "55% brightness, 5000K Warm, neutral vibrance, pure headphone stereo", ic: "film", run: () => ipc("apply_profile", { id: "cinema" }) },
+          { title: "Profile: Desktop Mode", sub: "65% brightness, SDR, 50% vibrance, 1K Hz balanced setup", ic: "display", run: () => ipc("apply_profile", { id: "desktop" }) },
+          { title: "Profile: Gaming Mode (Story / HDR)", sub: "85% brightness, HDR On, accurate color, 2K Hz polling", ic: "gamepad", run: () => ipc("apply_profile", { id: "gaming" }) },
+          { title: "Profile: Competitive Mode (FPS)", sub: "100% brightness, SDR, 70% Digital Vibrance, crisp sharpness, 2K Hz", ic: "crosshair", run: () => ipc("apply_profile", { id: "competitive" }) },
+          { title: "Profile: Cinema Mode", sub: "55% brightness, 5000K Warm, HDR On, pure headphone stereo", ic: "film", run: () => ipc("apply_profile", { id: "cinema" }) },
           { title: "Profile: Night Mode", sub: "15% brightness, Windows Night Light On, warm OLED comfort", ic: "moon", run: () => ipc("apply_profile", { id: "night" }) },
+          { title: "Toggle Windows HDR", sub: "Native Windows HDR switch (same as Win+Alt+B)", ic: "sun", run: () => ipc("set_hdr", { enabled: !state?.hdr?.enabled }) },
           { title: "Reset Hardware & Profiles to Defaults", sub: "Safe neutral brightness, 50% vibrance, Night Light Off", ic: "rotate_ccw", run: () => ipc("reset_defaults") },
           { title: "Sleep Monitor Now (OLED Standby)", sub: "Put display into instant hardware standby (VCP 0xD6)", ic: "moon", run: () => ipc("sleep_monitors") },
           { title: "Profiles & Modes", sub: "Switch or customize Desktop, Competitive, Cinema & Night", ic: "layers", run: () => selectTab("profiles") },
@@ -1166,9 +1217,11 @@
                   type: "choice",
                   choices: [
                     "profile_desktop",
+                    "profile_gaming",
                     "profile_competitive",
                     "profile_cinema",
                     "profile_night",
+                    "hdr_toggle",
                     "reset_defaults",
                     "game_mode_on",
                     "game_mode_off",
@@ -1192,9 +1245,11 @@
           const ans = data?.answers?.intent?.choice || data?.answers?.intent?.value || "none";
           const actions = {
             profile_desktop: () => { ipc("apply_profile", { id: "desktop" }); return "Applied Desktop profile"; },
+            profile_gaming: () => { ipc("apply_profile", { id: "gaming" }); return "Applied Gaming (HDR) profile"; },
             profile_competitive: () => { ipc("apply_profile", { id: "competitive" }); return "Applied Competitive FPS profile"; },
             profile_cinema: () => { ipc("apply_profile", { id: "cinema" }); return "Applied Cinema profile"; },
             profile_night: () => { ipc("apply_profile", { id: "night" }); return "Applied Night profile"; },
+            hdr_toggle: () => { ipc("set_hdr", { enabled: !state?.hdr?.enabled }); return "Toggled Windows HDR"; },
             reset_defaults: () => { ipc("reset_defaults"); return "Restored default hardware settings"; },
             game_mode_on: () => { if (!state.game_mode_status.active) ipc("toggle_game_mode"); return "Activated Game Mode"; },
             game_mode_off: () => { if (state.game_mode_status.active) ipc("toggle_game_mode"); return "Exited Game Mode"; },
@@ -1316,6 +1371,7 @@
         else if (c === "zoom_out") adjustZoom(-0.1);
         else if (c === "zoom_reset") adjustZoom(0, 1.0);
         else if (c === "toggle_sidebar") toggleSidebar();
+        else if (c === "toggle_hdr") ipc("set_hdr", { enabled: !state?.hdr?.enabled });
         else if (c === "toggle_night_light") ipc("set_night_light", { enabled: !state?.night_light?.enabled });
         else if (c === "toggle_theme") {
           const next = resolveTheme(state?.config?.theme || "dark") === "dark" ? "light" : "dark";
@@ -1446,6 +1502,11 @@
       document.getElementById("pe-color").onchange = (e) => {
         patchActiveProfile({ color_preset: e.target.value === "" ? null : Number(e.target.value) });
       };
+      document.getElementById("pe-hdr").onchange = (e) => {
+        const val = e.target.value === "" ? null : e.target.value === "true";
+        patchActiveProfile({ hdr: val });
+        renderSettings();
+      };
       document.getElementById("pe-nl-toggle").onclick = () => {
         const prof = (state.config.profiles || []).find((p) => p.id === state.config.active_profile);
         if (!prof) return;
@@ -1505,6 +1566,12 @@
         seg.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
         ipc("set_color_preset", { monitor_id: seg.dataset.id, preset: cp });
       });
+      document.getElementById("set-hdr-toggle").onclick = () => {
+        const next = !state.hdr.enabled;
+        state.hdr.enabled = next;
+        renderSettings();
+        ipc("set_hdr", { enabled: next });
+      };
       const vibSl = document.getElementById("set-vib-slider");
       vibSl.oninput = (e) => {
         const v = Number(e.target.value);
@@ -1639,7 +1706,8 @@
         if (btn) ipc("open_app", { path: btn.dataset.launchApp });
       };
 
-      // Game Mode
+      // Game Mode (Unified Profile-Driven)
+      document.getElementById("btn-gm-edit-profiles").onclick = () => selectTab("profiles");
       document.getElementById("gm-auto-toggle").onclick = () => {
         const next = !state.config.game_mode.auto_detect;
         state.config.game_mode.auto_detect = next;
@@ -1652,27 +1720,30 @@
         renderSettings();
         ipc("update_game_mode", { patch: { restore_on_exit: next } });
       };
-      document.getElementById("gm-nodim-toggle").onclick = () => {
-        const next = !state.config.game_mode.disable_oled_dim;
-        state.config.game_mode.disable_oled_dim = next;
+      document.getElementById("gm-auto-comp-toggle").onclick = () => {
+        const next = !(state.config.game_mode.auto_competitive_fps !== false);
+        state.config.game_mode.auto_competitive_fps = next;
         renderSettings();
-        ipc("update_game_mode", { patch: { disable_oled_dim: next } });
+        ipc("update_game_mode", { patch: { auto_competitive_fps: next } });
       };
       document.getElementById("btn-gm-toggle-now").onclick = () => ipc("toggle_game_mode");
-      document.getElementById("gm-bright-sel").onchange = (e) => {
-        const val = e.target.value === "" ? null : Number(e.target.value);
-        ipc("update_game_mode", { patch: { brightness: val } });
+      document.getElementById("gm-default-prof").onchange = (e) => {
+        ipc("update_game_mode", { patch: { default_profile: e.target.value } });
       };
-      document.getElementById("gm-hz-sel").onchange = (e) => {
-        const val = e.target.value === "" ? null : Number(e.target.value);
-        ipc("update_game_mode", { patch: { mouse_polling_hz: val } });
+      document.getElementById("btn-gm-add-comp").onclick = () => {
+        const inp = document.getElementById("gm-comp-input");
+        const val = inp.value.trim();
+        if (!val) return;
+        const list = [...(state.config.game_mode.competitive_exes || [])];
+        if (!list.includes(val)) list.push(val);
+        inp.value = "";
+        ipc("update_game_mode", { patch: { competitive_exes: list } });
       };
-      document.getElementById("gm-dpi-sel").onchange = (e) => {
-        const val = e.target.value === "" ? null : Number(e.target.value);
-        ipc("update_game_mode", { patch: { mouse_dpi: val } });
-      };
-      document.getElementById("gm-audio-sel").onchange = (e) => {
-        ipc("update_game_mode", { patch: { audio_mode: e.target.value } });
+      document.getElementById("gm-comp-list").onclick = (e) => {
+        const btn = e.target.closest("[data-rm-comp]");
+        if (!btn) return;
+        const list = (state.config.game_mode.competitive_exes || []).filter((x) => x !== btn.dataset.rmComp);
+        ipc("update_game_mode", { patch: { competitive_exes: list } });
       };
       document.getElementById("btn-gm-add-exe").onclick = () => {
         const inp = document.getElementById("gm-custom-input");

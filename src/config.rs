@@ -9,19 +9,21 @@ pub struct ProfileConfig {
     pub name: String,
     pub desc: String,
     pub icon: String,
-    pub brightness: Option<u32>,         // 0..100
-    pub contrast: Option<u32>,           // 0..100
-    pub sharpness: Option<u32>,          // 0..10 (monitor VCP 0x87)
-    pub color_preset: Option<u32>,       // VCP 0x14 (4=Warm/5000K, 5=Normal/6500K, 7=Cool, 8=9300K)
-    pub vibrance: Option<i32>,           // 0..100 NVIDIA Digital Vibrance (50 = default)
-    pub night_light: Option<bool>,       // Windows Night Light
+    pub brightness: Option<u32>,          // 0..100
+    pub contrast: Option<u32>,            // 0..100
+    pub sharpness: Option<u32>,           // 0..10 (monitor VCP 0x87)
+    pub color_preset: Option<u32>,        // VCP 0x14 (4=Warm/5000K, 5=Normal/6500K, 7=Cool)
+    pub vibrance: Option<i32>,            // 0..100 NVIDIA Digital Vibrance (50 = default)
+    #[serde(default)]
+    pub hdr: Option<bool>,                // Native Windows HDR (None = keep, Some(true/false))
+    pub night_light: Option<bool>,        // Windows Night Light
     pub night_light_strength: Option<u8>, // 0..100
-    pub oled_dim: Option<bool>,          // Pure-black overlay
-    pub mouse_dpi: Option<u16>,          // None = keep current
-    pub mouse_polling_hz: Option<u16>,   // None = keep current
-    pub mouse_accel: Option<bool>,       // Enhance Pointer Precision
-    pub audio_mode: String,              // "keep" | "stereo_safe" | "comms_live"
-    pub power_plan_guid: Option<String>, // Optional native Windows power scheme GUID
+    pub oled_dim: Option<bool>,           // Pure-black overlay
+    pub mouse_dpi: Option<u16>,           // None = keep current
+    pub mouse_polling_hz: Option<u16>,    // None = keep current
+    pub mouse_accel: Option<bool>,        // Enhance Pointer Precision
+    pub audio_mode: String,               // "keep" | "stereo_safe" | "comms_live"
+    pub power_plan_guid: Option<String>,  // Optional native Windows power scheme GUID
 }
 
 pub fn default_profiles() -> Vec<ProfileConfig> {
@@ -29,13 +31,14 @@ pub fn default_profiles() -> Vec<ProfileConfig> {
         ProfileConfig {
             id: "desktop".into(),
             name: "Desktop".into(),
-            desc: "Balanced OLED brightness, accurate color, and 1K Hz battery-friendly polling".into(),
+            desc: "Balanced OLED brightness, SDR accurate color, and 1K Hz battery-friendly polling".into(),
             icon: "display".into(),
             brightness: Some(65),
             contrast: Some(50),
             sharpness: Some(5),
             color_preset: Some(5), // 6500K Normal
             vibrance: Some(50),    // Default neutral
+            hdr: Some(false),
             night_light: Some(false),
             night_light_strength: None,
             oled_dim: Some(false),
@@ -46,15 +49,36 @@ pub fn default_profiles() -> Vec<ProfileConfig> {
             power_plan_guid: None,
         },
         ProfileConfig {
+            id: "gaming".into(),
+            name: "Gaming".into(),
+            desc: "Story & chill games — rich OLED HDR, accurate color, 85% brightness, 2K Hz polling".into(),
+            icon: "gamepad".into(),
+            brightness: Some(85),
+            contrast: Some(50),
+            sharpness: Some(5),
+            color_preset: Some(5), // 6500K Normal
+            vibrance: Some(50),    // Natural accurate color
+            hdr: Some(true),       // Native Windows HDR for OLED AAA / story games
+            night_light: Some(false),
+            night_light_strength: None,
+            oled_dim: Some(false),
+            mouse_dpi: None,
+            mouse_polling_hz: Some(2000),
+            mouse_accel: Some(false),
+            audio_mode: "keep".into(),
+            power_plan_guid: None,
+        },
+        ProfileConfig {
             id: "competitive".into(),
             name: "Competitive".into(),
-            desc: "Peak OLED clarity, +20% Digital Vibrance, crisp sharpness, 2K Hz polling, raw aim".into(),
+            desc: "FPS clarity — SDR 100% brightness, +20% Digital Vibrance, crisp sharpness, 2K Hz raw aim".into(),
             icon: "crosshair".into(),
             brightness: Some(100),
             contrast: Some(54),
             sharpness: Some(6),
             color_preset: Some(5), // 6500K Normal
             vibrance: Some(70),    // Crisp enemy visibility
+            hdr: Some(false),      // SDR keeps NVIDIA Digital Vibrance razor-sharp
             night_light: Some(false),
             night_light_strength: None,
             oled_dim: Some(false),
@@ -67,13 +91,14 @@ pub fn default_profiles() -> Vec<ProfileConfig> {
         ProfileConfig {
             id: "cinema".into(),
             name: "Cinema".into(),
-            desc: "Warm 5000K film color, softer sharpness, neutral vibrance, and mic-muted pure headphone stereo".into(),
+            desc: "Warm 5000K film color, HDR On, softer sharpness, and mic-muted pure headphone stereo".into(),
             icon: "film".into(),
             brightness: Some(55),
             contrast: Some(52),
             sharpness: Some(4),
             color_preset: Some(4), // 5000K Warm
             vibrance: Some(50),    // Reference accurate color
+            hdr: Some(true),
             night_light: Some(false),
             night_light_strength: None,
             oled_dim: Some(false),
@@ -93,6 +118,7 @@ pub fn default_profiles() -> Vec<ProfileConfig> {
             sharpness: Some(5),
             color_preset: Some(4), // 5000K Warm
             vibrance: Some(48),
+            hdr: Some(false),
             night_light: Some(true),
             night_light_strength: Some(45),
             oled_dim: Some(false),
@@ -109,12 +135,22 @@ pub fn default_profiles() -> Vec<ProfileConfig> {
 pub struct GameModeConfig {
     pub auto_detect: bool,
     pub restore_on_exit: bool,
-    pub brightness: Option<u32>,       // None = keep current, Some(0..100)
-    pub disable_oled_dim: bool,
-    pub mouse_dpi: Option<u16>,        // None = keep current
-    pub mouse_polling_hz: Option<u16>, // None = keep current (e.g. 2000 or 4000)
-    pub audio_mode: String,            // "keep" | "stereo_safe" | "comms_live"
-    pub custom_exes: Vec<String>,      // extra user exe names (lowercase, e.g. "eldenring.exe")
+    #[serde(default = "default_gm_profile")]
+    pub default_profile: String, // Profile activated for general/story games ("gaming")
+    #[serde(default = "default_true")]
+    pub auto_competitive_fps: bool, // Auto-use "competitive" profile for recognized FPS shooters
+    #[serde(default)]
+    pub competitive_exes: Vec<String>, // Extra user FPS exes that should trigger Competitive
+    #[serde(default)]
+    pub custom_exes: Vec<String>, // Extra user general game exes
+}
+
+fn default_gm_profile() -> String {
+    "gaming".into()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for GameModeConfig {
@@ -122,11 +158,9 @@ impl Default for GameModeConfig {
         Self {
             auto_detect: true,
             restore_on_exit: true,
-            brightness: Some(70),
-            disable_oled_dim: true,
-            mouse_dpi: None,
-            mouse_polling_hz: Some(2000),
-            audio_mode: "keep".into(),
+            default_profile: "gaming".into(),
+            auto_competitive_fps: true,
+            competitive_exes: Vec::new(),
             custom_exes: Vec::new(),
         }
     }
@@ -175,6 +209,7 @@ impl Default for AppConfig {
         hotkeys.insert("toggle_flyout".into(), "Ctrl+Shift+Space".into());
         hotkeys.insert("brightness_up".into(), "Ctrl+Shift+Up".into());
         hotkeys.insert("brightness_down".into(), "Ctrl+Shift+Down".into());
+        hotkeys.insert("toggle_hdr".into(), "Ctrl+Alt+B".into());
         hotkeys.insert("toggle_oled_dim".into(), "Ctrl+Alt+H".into());
         hotkeys.insert("toggle_night_light".into(), "Ctrl+Alt+N".into());
         hotkeys.insert("toggle_mic_mute".into(), "Ctrl+Alt+M".into());
@@ -224,6 +259,29 @@ impl AppConfig {
                 }
                 if cfg.profiles.is_empty() {
                     cfg.profiles = default_profiles();
+                } else {
+                    // Seamlessly inject the new "gaming" profile if migrating from an older config
+                    if !cfg.profiles.iter().any(|p| p.id == "gaming") {
+                        if let Some(gm_prof) = default_profiles().into_iter().find(|p| p.id == "gaming") {
+                            let insert_at = cfg
+                                .profiles
+                                .iter()
+                                .position(|p| p.id == "desktop")
+                                .map(|i| i + 1)
+                                .unwrap_or(0);
+                            cfg.profiles.insert(insert_at, gm_prof);
+                        }
+                    }
+                    // Ensure existing profiles get sensible HDR defaults if unset
+                    for p in &mut cfg.profiles {
+                        if p.hdr.is_none() {
+                            p.hdr = match p.id.as_str() {
+                                "gaming" | "cinema" => Some(true),
+                                "desktop" | "competitive" | "night" => Some(false),
+                                _ => None,
+                            };
+                        }
+                    }
                 }
                 return cfg;
             }

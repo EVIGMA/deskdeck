@@ -16,14 +16,29 @@ pub struct GameModeStatus {
     pub active: bool,
     pub manual: bool,
     pub detected_game: Option<String>,
+    pub active_profile_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DetectedGame {
+    pub name: String,
+    pub is_competitive: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct DesktopSnapshot {
+    pub previous_profile: String,
     pub brightness: Option<u32>,
+    pub contrast: Option<u32>,
+    pub sharpness: Option<u32>,
+    pub color_preset: Option<u32>,
+    pub vibrance: Option<i32>,
+    pub hdr_enabled: Option<bool>,
+    pub night_light_enabled: Option<bool>,
     pub oled_dim_enabled: bool,
     pub mouse_dpi: Option<u16>,
     pub mouse_polling_hz: Option<u16>,
+    pub mouse_accel: Option<bool>,
     pub mic_muted: Option<bool>,
 }
 
@@ -43,35 +58,42 @@ const GAME_DIR_MARKERS: &[&str] = &[
     r"\call of duty\",
 ];
 
-const KNOWN_GAME_EXES: &[&str] = &[
+/// Competitive FPS / Esports titles that automatically trigger the Competitive profile
+const COMPETITIVE_FPS_EXES: &[&str] = &[
     "cs2.exe",
+    "csgo.exe",
     "valorant-win64-shipping.exe",
     "valorant.exe",
-    "league of legends.exe",
-    "overwatch.exe",
-    "diablo iv.exe",
-    "hearthstone.exe",
-    "thedivision2.exe",
-    "eldenring.exe",
     "r5apex.exe",
+    "overwatch.exe",
     "fortniteclient-win64-shipping.exe",
-    "cyberpunk2077.exe",
-    "helldivers2.exe",
-    "marvel-win64-shipping.exe",
-    "project8.exe",
-    "dota2.exe",
-    "destiny2.exe",
-    "bf2042.exe",
     "cod.exe",
-    "escapefromtarkov.exe",
-    "runelite.exe",
-    "javaw.exe",
-    "minecraft.windows.exe",
-    "rocketleague.exe",
     "rainbowsix.exe",
     "rainbowsix_vulkan.exe",
     "pubg.exe",
     "tslgame.exe",
+    "escapefromtarkov.exe",
+    "marvel-win64-shipping.exe",
+    "project8.exe",
+    "discovery.exe", // The Finals
+    "bf2042.exe",
+    "quakechampions.exe",
+];
+
+const KNOWN_GAME_EXES: &[&str] = &[
+    "league of legends.exe",
+    "diablo iv.exe",
+    "hearthstone.exe",
+    "thedivision2.exe",
+    "eldenring.exe",
+    "cyberpunk2077.exe",
+    "helldivers2.exe",
+    "dota2.exe",
+    "destiny2.exe",
+    "runelite.exe",
+    "javaw.exe",
+    "minecraft.windows.exe",
+    "rocketleague.exe",
     "baldursgate3.exe",
     "bg3.exe",
     "bg3_dx11.exe",
@@ -83,6 +105,12 @@ const KNOWN_GAME_EXES: &[&str] = &[
     "ffxiv_dx11.exe",
     "gta5.exe",
     "rdr2.exe",
+    "starfield.exe",
+    "witcher3.exe",
+    "alanwake2.exe",
+    "ghostoftsushima.exe",
+    "godofwar.exe",
+    "gowr.exe",
 ];
 
 const IGNORED_FULLSCREEN_EXES: &[&str] = &[
@@ -131,8 +159,11 @@ fn prettify_exe_name(exe: &str) -> String {
     }
 }
 
-/// Inspects the current foreground window and returns a clean game name if a game is active.
-pub fn detect_foreground_game(custom_exes: &[String]) -> Option<String> {
+/// Inspects the current foreground window and returns a detected game + whether it's competitive FPS.
+pub fn detect_foreground_game(
+    custom_exes: &[String],
+    competitive_exes: &[String],
+) -> Option<DetectedGame> {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.0.is_null() {
@@ -170,44 +201,66 @@ pub fn detect_foreground_game(custom_exes: &[String]) -> Option<String> {
             .to_string();
         let exe_lower = exe_orig.to_ascii_lowercase();
 
-        // Never trigger on desktop, browsers, editors, launchers, or DeskDeck itself
         if IGNORED_FULLSCREEN_EXES.contains(&exe_lower.as_str()) {
             return None;
         }
 
-        // 1. User custom list
+        // 1. Competitive FPS (built-in or user custom competitive list)
+        if COMPETITIVE_FPS_EXES.contains(&exe_lower.as_str())
+            || competitive_exes
+                .iter()
+                .any(|c| c.trim().to_ascii_lowercase() == exe_lower)
+        {
+            return Some(DetectedGame {
+                name: prettify_exe_name(&exe_orig),
+                is_competitive: true,
+            });
+        }
+
+        // 2. User custom general game list
         if custom_exes
             .iter()
             .any(|c| c.trim().to_ascii_lowercase() == exe_lower)
         {
-            return Some(prettify_exe_name(&exe_orig));
+            return Some(DetectedGame {
+                name: prettify_exe_name(&exe_orig),
+                is_competitive: false,
+            });
         }
 
-        // 2. Known game executable
+        // 3. Known general/story/RPG game executable
         if KNOWN_GAME_EXES.contains(&exe_lower.as_str()) {
-            // Skip javaw.exe unless fullscreen
             if exe_lower != "javaw.exe" || is_window_fullscreen(hwnd) {
-                return Some(prettify_exe_name(&exe_orig));
+                return Some(DetectedGame {
+                    name: prettify_exe_name(&exe_orig),
+                    is_competitive: false,
+                });
             }
         }
 
-        // 3. Game library install path (Steam, Epic, Riot, Battle.net, XboxGames, GOG, EA, Ubisoft)
+        // 4. Game library install path (Steam, Epic, Riot, Battle.net, XboxGames, GOG, EA, Ubisoft)
         if GAME_DIR_MARKERS.iter().any(|m| lower_path.contains(m))
             && !exe_lower.contains("launcher")
             && !exe_lower.contains("crash")
             && !exe_lower.contains("updater")
             && !exe_lower.contains("helper")
         {
-            return Some(prettify_exe_name(&exe_orig));
+            return Some(DetectedGame {
+                name: prettify_exe_name(&exe_orig),
+                is_competitive: false,
+            });
         }
 
-        // 4. Generic fullscreen DirectX/Vulkan app detection (e.g. brand-new indie/AAA game)
+        // 5. Generic fullscreen DirectX/Vulkan game
         if is_window_fullscreen(hwnd)
             && !lower_path.starts_with(r"c:\windows\")
             && !lower_path.contains(r"\microsoft\")
             && !lower_path.contains(r"\adobe\")
         {
-            return Some(prettify_exe_name(&exe_orig));
+            return Some(DetectedGame {
+                name: prettify_exe_name(&exe_orig),
+                is_competitive: false,
+            });
         }
 
         None
