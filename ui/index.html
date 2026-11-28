@@ -15,25 +15,25 @@
         <span>DeskDeck</span>
       </div>
       <div class="flyout-actions">
-        <button class="icon-btn" id="btn-flyout-refresh" title="Refresh devices">
-          <svg class="icon" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        <button class="icon-btn" id="btn-flyout-refresh" title="Refresh connected devices">
+          <span class="ic sm" data-ic="refresh"></span>
         </button>
         <button class="icon-btn" id="btn-flyout-theme" title="Toggle Dark / Light">
-          <svg class="icon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <span class="ic sm" data-ic="moon" id="fly-theme-ic"></span>
         </button>
-        <button class="icon-btn" id="btn-flyout-settings" title="Open Settings">
-          <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <button class="icon-btn" id="btn-flyout-settings" title="Open Full Window">
+          <span class="ic sm" data-ic="settings"></span>
         </button>
       </div>
     </div>
 
     <div class="flyout-body">
-      <!-- OLED Display Card -->
+      <!-- Display Card -->
       <div class="card">
         <div class="card-head">
           <div class="card-title">
-            <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
-            <span id="fly-mon-name">OLED Display</span>
+            <span class="ic sm" data-ic="sun"></span>
+            <span id="fly-mon-name">Display</span>
           </div>
           <span class="val-num" id="fly-bright-val">--%</span>
         </div>
@@ -47,27 +47,27 @@
             <button class="chip" data-bright="70">70%</button>
             <button class="chip" data-bright="100">100%</button>
           </div>
-          <button class="chip" id="fly-oled-dim-btn" title="Extra software dim below 0% for dark rooms">OLED Dim</button>
+          <button class="chip" id="fly-oled-dim-btn" title="Pure-black dim overlay below 0% brightness">OLED Dim</button>
         </div>
         <div class="slider-wrap hidden" id="fly-oled-dim-row">
-          <span style="font-size:11px;color:var(--fg-muted);white-space:nowrap;">Dim</span>
+          <span style="font-size:11.5px;color:var(--fg-muted);white-space:nowrap;">Dim</span>
           <input type="range" min="5" max="75" value="30" class="slider" id="fly-oled-dim-slider" />
           <span class="val-num" id="fly-oled-dim-val">30%</span>
         </div>
       </div>
 
-      <!-- Sony WH-1000XM6 & Audio Card -->
+      <!-- Audio Card -->
       <div class="card">
         <div class="card-head">
           <div class="card-title">
-            <svg class="icon" viewBox="0 0 24 24"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
-            <span>Audio &amp; XM6</span>
+            <span class="ic sm" data-ic="audio"></span>
+            <span id="fly-audio-title">Audio</span>
           </div>
-          <span class="badge" id="fly-xm6-badge"><span class="dot"></span>Checking</span>
+          <span class="badge" id="fly-xm6-badge"><span class="dot"></span>Ready</span>
         </div>
         <div class="inline-row">
-          <button class="icon-btn" id="fly-vol-mute" title="Mute speaker">
-            <svg class="icon" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+          <button class="icon-btn" id="fly-vol-mute" title="Mute speaker" style="width:28px;height:28px;">
+            <span class="ic sm" data-ic="vol_up" id="fly-vol-ic"></span>
           </button>
           <input type="range" min="0" max="100" value="35" class="slider" id="fly-vol-slider" />
           <span class="val-num" id="fly-vol-val">--%</span>
@@ -75,25 +75,25 @@
         <div class="inline-row">
           <select class="select" id="fly-output-select" style="flex:1;min-width:0;"></select>
           <button class="mute-pill" id="fly-mic-mute" title="Toggle Microphone Mute">
-            <svg class="icon" style="width:13px;height:13px;" viewBox="0 0 24 24"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>
+            <span class="ic sm" data-ic="mic" id="fly-mic-ic"></span>
             <span id="fly-mic-label">Mic</span>
           </button>
         </div>
       </div>
 
-      <!-- Logitech G PRO X2C Card -->
+      <!-- Plug-and-Play Mouse Card -->
       <div class="card">
         <div class="card-head">
           <div class="card-title">
-            <svg class="icon" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="6"/><line x1="12" y1="6" x2="12" y2="10"/></svg>
-            <span id="fly-mouse-name">G PRO X2C</span>
+            <span class="ic sm" data-ic="mouse"></span>
+            <span id="fly-mouse-name">Mouse</span>
           </div>
-          <div class="inline-row" style="gap:5px;">
+          <div class="inline-row" style="gap:6px;">
             <span class="badge ok" id="fly-mouse-bat">--%</span>
-            <button class="btn sm" id="fly-open-ghub" title="Open Logitech G HUB">G HUB</button>
+            <button class="btn sm" id="fly-open-companion" title="Open Mouse Software">App</button>
           </div>
         </div>
-        <div class="preset-row">
+        <div class="preset-row" id="fly-mouse-hidpp-row">
           <div class="pill-group" id="fly-dpi-pills"></div>
           <span class="badge" id="fly-mouse-hz">-- Hz</span>
         </div>
@@ -101,445 +101,455 @@
     </div>
 
     <div class="flyout-footer">
-      <span>Press <span class="kbd-hint" id="fly-shortcut-hint">Ctrl+Shift+Space</span></span>
-      <span id="fly-status-text">Ready</span>
+      <span>Toggle <span class="kbd-hint" id="fly-shortcut-hint">Ctrl+Shift+Space</span></span>
+      <span id="fly-status-text">Plug &amp; Play Ready</span>
     </div>
   </div>
 
-  <!-- ================= FULL SETTINGS WINDOW VIEW ================= -->
+  <!-- ================= FULL UNMINIMIZED WINDOW VIEW ================= -->
   <div id="settings-root" class="settings-shell hidden">
     <header class="titlebar" id="main-titlebar">
       <div class="titlebar-left" id="titlebar-drag">
-        <span class="brand-dot" style="width:16px;height:16px;font-size:9px;">D</span>
+        <span class="brand-dot" style="width:18px;height:18px;font-size:9.5px;">D</span>
         <span style="color:var(--fg);font-weight:600;">DeskDeck</span>
         <span style="color:var(--fg-dim);">·</span>
-        <span>OLED · WH-1000XM6 · G Pro X2C</span>
+        <span id="titlebar-devices">Plug &amp; Play Hardware Hub</span>
       </div>
       <div class="titlebar-controls">
         <button class="win-btn" id="btn-win-flyout" title="Switch to Compact Tray Panel">
-          <svg class="icon" style="width:13px;height:13px;" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 12h6v6h-6z"/></svg>
+          <span class="ic sm" data-ic="dock"></span>
         </button>
         <button class="win-btn" id="btn-win-min" title="Minimize to Tray">
-          <svg class="icon" style="width:13px;height:13px;" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span class="ic sm" data-ic="minimize"></span>
         </button>
         <button class="win-btn" id="btn-win-max" title="Maximize / Restore">
-          <svg class="icon" style="width:12px;height:12px;" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
+          <span class="ic sm" data-ic="maximize"></span>
         </button>
         <button class="win-btn close" id="btn-win-close" title="Hide to Tray">
-          <svg class="icon" style="width:13px;height:13px;" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          <span class="ic sm" data-ic="close"></span>
         </button>
       </div>
     </header>
+
     <div class="settings-body">
-    <aside class="sidebar">
-      <div class="nav-group-label">Devices</div>
-      <button class="nav-item active" data-tab="audio">
-        <svg class="icon" viewBox="0 0 24 24"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
-        Audio &amp; XM6
-      </button>
-      <button class="nav-item" data-tab="display">
-        <svg class="icon" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-        Display &amp; OLED
-      </button>
-      <button class="nav-item" data-tab="mouse">
-        <svg class="icon" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="6"/><line x1="12" y1="6" x2="12" y2="10"/></svg>
-        G Pro X2C
-      </button>
+      <aside class="sidebar">
+        <div class="nav-group-label">Devices</div>
+        <button class="nav-item active" data-tab="audio">
+          <span class="ic" data-ic="audio"></span>
+          <span>Audio</span>
+        </button>
+        <button class="nav-item" data-tab="display">
+          <span class="ic" data-ic="display"></span>
+          <span>Display</span>
+        </button>
+        <button class="nav-item" data-tab="mouse">
+          <span class="ic" data-ic="mouse"></span>
+          <span>Mouse</span>
+        </button>
 
-      <div class="nav-group-label">Preferences</div>
-      <button class="nav-item" data-tab="keybindings">
-        <svg class="icon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"/></svg>
-        Keybindings
-      </button>
-      <button class="nav-item" data-tab="appearance">
-        <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2"/></svg>
-        Appearance
-      </button>
-      <button class="nav-item" data-tab="general">
-        <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        General
-      </button>
+        <div class="nav-group-label">Preferences</div>
+        <button class="nav-item" data-tab="keybindings">
+          <span class="ic" data-ic="keyboard"></span>
+          <span>Keybindings</span>
+        </button>
+        <button class="nav-item" data-tab="appearance">
+          <span class="ic" data-ic="palette"></span>
+          <span>Appearance</span>
+        </button>
+        <button class="nav-item" data-tab="general">
+          <span class="ic" data-ic="settings"></span>
+          <span>General</span>
+        </button>
 
-      <div class="sidebar-footer">
-        <div class="brand" style="font-size:12px;">
-          <span class="brand-dot" style="width:16px;height:16px;font-size:9px;">D</span>
-          <span>DeskDeck</span>
-          <span style="color:var(--fg-dim);font-weight:400;margin-left:auto;font-size:11px;">v0.1</span>
+        <div class="sidebar-footer">
+          <button class="btn sm" id="btn-settings-refresh" style="width:100%;justify-content:center;">
+            <span class="ic sm" data-ic="refresh"></span>
+            <span>Rescan Devices</span>
+          </button>
         </div>
-        <button class="btn sm" id="btn-settings-refresh" style="width:100%;justify-content:center;">Refresh Hardware</button>
-      </div>
-    </aside>
+      </aside>
 
-    <main class="main-panel">
-      <!-- TAB: AUDIO & XM6 -->
-      <section class="tab-page" id="tab-audio">
-        <h1 class="page-title">Audio &amp; Sony WH-1000XM6</h1>
-        <p class="page-subtitle">Manage Bluetooth LE Audio, Super Wideband Stereo, and active Windows audio devices.</p>
+      <main class="main-panel">
+        <div class="main-inner">
+          <!-- TAB: AUDIO -->
+          <section class="tab-page" id="tab-audio">
+            <h1 class="page-title">Audio</h1>
+            <p class="page-subtitle">Manage output/input endpoints, microphone mute, and Bluetooth LE Audio stereo mode.</p>
 
-        <div class="section-label">WH-1000XM6 Bluetooth &amp; LE Audio Status</div>
-        <div class="group-card">
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Active Connection Mode</div>
-              <div class="setting-desc">LE Audio allows simultaneous stereo game sound and wideband microphone</div>
-            </div>
-            <div class="setting-control">
-              <span class="badge" id="set-xm6-mode">Checking...</span>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">PC Bluetooth LE Audio Stack</div>
-              <div class="setting-desc">Realtek LE Audio driver &amp; Windows "Use LE Audio when available"</div>
-            </div>
-            <div class="setting-control">
-              <span class="badge" id="set-xm6-pc-ready">--</span>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Headphones LE Audio Handshake</div>
-              <div class="setting-desc">Requires LE Audio enabled in Sony Sound Connect app + fresh Windows re-pair</div>
-            </div>
-            <div class="setting-control">
-              <span class="badge" id="set-xm6-dev-le">--</span>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Classic Hands-Free Mic Profile</div>
-              <div class="setting-desc">Keep disabled on Classic BT to prevent muffled mono audio, or toggle for quick calls</div>
-            </div>
-            <div class="setting-control">
-              <span class="badge" id="set-xm6-hf-badge">--</span>
-              <button class="btn sm" id="btn-toggle-hf">Toggle</button>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Quick Windows Audio &amp; Bluetooth Shortcuts</div>
-              <div class="setting-desc">Jump directly to re-pair in LE Audio or select 48 kHz Super Wideband format</div>
-            </div>
-            <div class="setting-control">
-              <button class="btn sm" id="btn-open-bt">Bluetooth Settings</button>
-              <button class="btn sm" id="btn-open-sound">Sound Settings</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="section-label">LE Audio Setup Checklist</div>
-        <div class="group-card">
-          <div class="checklist">
-            <div class="check-item"><span class="check-num">1</span><div>In <strong>Sony | Sound Connect</strong> on your phone: Device settings → System → switch LE Audio connection from <em>Classic Audio only</em> to <strong>LE Audio Priority</strong> (and turn off Speak-to-Chat).</div></div>
-            <div class="check-item"><span class="check-num">2</span><div>Click <strong>Bluetooth Settings</strong> above, remove <strong>WH-1000XM6</strong>, hold headphone Power for 6s until pairing mode flashes blue, then click <strong>Add device</strong>.</div></div>
-            <div class="check-item"><span class="check-num">3</span><div>Click <strong>Refresh Hardware</strong> in DeskDeck — the badge above will switch to <strong>LE Audio · Super Wideband Stereo</strong>.</div></div>
-          </div>
-        </div>
-
-        <div class="section-label">Active Devices &amp; Levels</div>
-        <div class="group-card">
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Output Device</div>
-              <div class="setting-desc">Switch default Windows playback endpoint</div>
-            </div>
-            <div class="setting-control" style="width:270px;">
-              <select class="select" id="set-output-select" style="width:100%;"></select>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Master Volume</div>
-              <div class="setting-desc" id="set-vol-desc">Output level</div>
-            </div>
-            <div class="setting-control" style="width:270px;">
-              <input type="range" min="0" max="100" class="slider" id="set-vol-slider" />
-              <span class="val-num" id="set-vol-val">--%</span>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Input Microphone</div>
-              <div class="setting-desc">Switch default capture device or mute globally</div>
-            </div>
-            <div class="setting-control" style="width:270px;">
-              <select class="select" id="set-input-select" style="flex:1;min-width:0;"></select>
-              <button class="mute-pill" id="set-mic-mute">Mute</button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- TAB: DISPLAY & OLED -->
-      <section class="tab-page hidden" id="tab-display">
-        <h1 class="page-title">Display &amp; OLED</h1>
-        <p class="page-subtitle">Hardware DDC/CI brightness &amp; contrast plus OLED-safe software dimming.</p>
-
-        <div class="section-label">Connected Monitors</div>
-        <div class="group-card" id="set-monitors-list"></div>
-
-        <div class="section-label">OLED Night Dimming &amp; Behavior</div>
-        <div class="group-card">
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">OLED Extra Dim Overlay</div>
-              <div class="setting-desc">Click-through pure black filter to dim comfortably below 0% hardware brightness</div>
-            </div>
-            <div class="setting-control">
-              <div class="toggle" id="set-oled-toggle"></div>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Extra Dim Intensity</div>
-              <div class="setting-desc">Overlay opacity when OLED Extra Dim is active</div>
-            </div>
-            <div class="setting-control" style="width:240px;">
-              <input type="range" min="5" max="75" value="30" class="slider" id="set-oled-slider" />
-              <span class="val-num" id="set-oled-val">30%</span>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Hotkey Brightness Step</div>
-              <div class="setting-desc">Amount changed per brightness hotkey press</div>
-            </div>
-            <div class="setting-control">
-              <div class="segmented" id="set-bright-step">
-                <button data-step="5">5%</button>
-                <button data-step="10">10%</button>
-                <button data-step="15">15%</button>
+            <div class="section-label">Active Devices &amp; Levels</div>
+            <div class="group-card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Output Device</div>
+                  <div class="setting-desc">Switch default Windows playback endpoint</div>
+                </div>
+                <div class="setting-control" style="width:270px;">
+                  <select class="select" id="set-output-select" style="width:100%;"></select>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Master Volume</div>
+                  <div class="setting-desc" id="set-vol-desc">Output level</div>
+                </div>
+                <div class="setting-control" style="width:270px;">
+                  <input type="range" min="0" max="100" class="slider" id="set-vol-slider" />
+                  <span class="val-num" id="set-vol-val">--%</span>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Input Microphone</div>
+                  <div class="setting-desc">Switch capture device or mute globally</div>
+                </div>
+                <div class="setting-control" style="width:270px;">
+                  <select class="select" id="set-input-select" style="flex:1;min-width:0;"></select>
+                  <button class="mute-pill" id="set-mic-mute">Mute</button>
+                </div>
               </div>
             </div>
-          </div>
-          <div class="setting-row" id="row-twinkle-tray">
-            <div class="setting-info">
-              <div class="setting-title">Twinkle Tray</div>
-              <div class="setting-desc" id="twinkle-desc">Check if Twinkle Tray is running alongside DeskDeck</div>
-            </div>
-            <div class="setting-control">
-              <button class="btn sm" id="btn-stop-twinkle">Close Twinkle Tray</button>
-            </div>
-          </div>
-        </div>
-      </section>
 
-      <!-- TAB: LOGITECH G PRO X2C -->
-      <section class="tab-page hidden" id="tab-mouse">
-        <h1 class="page-title">Logitech G PRO X2C</h1>
-        <p class="page-subtitle">Direct USB HID++ 2.0 telemetry and instant sensor control — no G HUB window required.</p>
-
-        <div class="section-label">Hardware Status</div>
-        <div class="group-card">
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title" id="set-mouse-name">PRO X SUPERLIGHT 2c</div>
-              <div class="setting-desc" id="set-mouse-meta">LIGHTSPEED Receiver · HID++ 2.0</div>
-            </div>
-            <div class="setting-control">
-              <span class="badge ok" id="set-mouse-bat">--%</span>
-              <button class="btn primary sm" id="btn-set-open-ghub">Open G HUB</button>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Onboard Profile Slot</div>
-              <div class="setting-desc">Switch saved onboard memory profiles directly on the mouse</div>
-            </div>
-            <div class="setting-control">
-              <div class="segmented" id="set-mouse-profiles">
-                <button data-slot="1">1</button>
-                <button data-slot="2">2</button>
-                <button data-slot="3">3</button>
-                <button data-slot="4">4</button>
-                <button data-slot="5">5</button>
+            <div class="section-label" id="set-bt-section-title">Bluetooth LE Audio &amp; Headset</div>
+            <div class="group-card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Connection Mode</div>
+                  <div class="setting-desc">LE Audio enables full stereo game audio alongside an active microphone</div>
+                </div>
+                <div class="setting-control">
+                  <span class="badge" id="set-xm6-mode">Checking...</span>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">PC Bluetooth LE Audio Stack</div>
+                  <div class="setting-desc">Hardware LE Audio driver &amp; Windows "Use LE Audio when available"</div>
+                </div>
+                <div class="setting-control">
+                  <span class="badge" id="set-xm6-pc-ready">--</span>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Headset LE Audio Handshake</div>
+                  <div class="setting-desc">Enable LE Audio in your headphone app, then remove &amp; re-pair in Windows</div>
+                </div>
+                <div class="setting-control">
+                  <span class="badge" id="set-xm6-dev-le">--</span>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Classic Hands-Free Mic Profile</div>
+                  <div class="setting-desc">Keep disabled on Classic BT for crisp stereo, or enable for quick comms</div>
+                </div>
+                <div class="setting-control">
+                  <span class="badge" id="set-xm6-hf-badge">--</span>
+                  <button class="btn sm" id="btn-toggle-hf">Toggle</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Windows Audio &amp; Bluetooth</div>
+                  <div class="setting-desc">Open system panels to re-pair or verify 48 kHz Super Wideband format</div>
+                </div>
+                <div class="setting-control">
+                  <button class="btn sm" id="btn-open-bt"><span class="ic sm" data-ic="external"></span>Bluetooth</button>
+                  <button class="btn sm" id="btn-open-sound"><span class="ic sm" data-ic="external"></span>Sound</button>
+                </div>
               </div>
             </div>
-          </div>
-        </div>
 
-        <div class="section-label">HERO 2 Sensor &amp; Polling</div>
-        <div class="group-card">
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">DPI Presets</div>
-              <div class="setting-desc">Instant hardware DPI switch via HID++ 2.0</div>
-            </div>
-            <div class="setting-control">
-              <div class="pill-group" id="set-dpi-pills"></div>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Custom X / Y DPI</div>
-              <div class="setting-desc">Fine-tune horizontal and vertical sensitivity (100 – 32,000)</div>
-            </div>
-            <div class="setting-control">
-              <input type="number" class="num-input" id="inp-dpi-x" min="100" max="32000" step="50" value="800" />
-              <span style="color:var(--fg-dim);font-size:11px;">×</span>
-              <input type="number" class="num-input" id="inp-dpi-y" min="100" max="32000" step="50" value="800" />
-              <button class="btn sm" id="btn-apply-dpi">Apply</button>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Polling Rate</div>
-              <div class="setting-desc">LIGHTSPEED wireless report rate (higher uses more battery)</div>
-            </div>
-            <div class="setting-control">
-              <div class="segmented" id="set-polling-group"></div>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Lift-Off Distance (LOD)</div>
-              <div class="setting-desc">Sensor tracking cutoff height</div>
-            </div>
-            <div class="setting-control">
-              <div class="segmented" id="set-lod-group">
-                <button data-lod="1">Low</button>
-                <button data-lod="2">Medium</button>
-                <button data-lod="3">High</button>
+            <div class="section-label">LE Audio Setup Guide</div>
+            <div class="group-card">
+              <div class="checklist">
+                <div class="check-item"><span class="check-num">1</span><div>In <strong>Sony | Sound Connect</strong> on your phone: Device settings → System → switch LE Audio connection from <em>Classic Audio only</em> to <strong>LE Audio Priority</strong> (and turn off Speak-to-Chat).</div></div>
+                <div class="check-item"><span class="check-num">2</span><div>Open <strong>Bluetooth</strong> above, remove your headphones, hold Power for 6s until pairing mode flashes blue, then click <strong>Add device</strong>.</div></div>
+                <div class="check-item"><span class="check-num">3</span><div>DeskDeck automatically detects the re-paired headset and switches to <strong>LE Audio · Super Wideband Stereo</strong>.</div></div>
               </div>
             </div>
-          </div>
-        </div>
+          </section>
 
-        <div class="section-label">Windows Pointer Settings</div>
-        <div class="group-card">
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Pointer Speed</div>
-              <div class="setting-desc">Windows cursor multiplier (10 / 20 is 1:1 raw)</div>
-            </div>
-            <div class="setting-control" style="width:220px;">
-              <input type="range" min="1" max="20" value="10" class="slider" id="set-ptr-speed" />
-              <span class="val-num" id="set-ptr-val">10</span>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Enhance Pointer Precision</div>
-              <div class="setting-desc">Windows mouse acceleration (keep Off for FPS games)</div>
-            </div>
-            <div class="setting-control">
-              <div class="toggle" id="set-ptr-accel"></div>
-            </div>
-          </div>
-        </div>
-      </section>
+          <!-- TAB: DISPLAY -->
+          <section class="tab-page hidden" id="tab-display">
+            <h1 class="page-title">Display</h1>
+            <p class="page-subtitle">Direct hardware DDC/CI brightness &amp; contrast with OLED-safe software dimming.</p>
 
-      <!-- TAB: KEYBINDINGS -->
-      <section class="tab-page hidden" id="tab-keybindings">
-        <h1 class="page-title">Keybindings</h1>
-        <p class="page-subtitle">Global shortcuts that work anywhere — even in fullscreen games. Click a pill to record.</p>
+            <div class="section-label">Connected Monitors</div>
+            <div class="group-card" id="set-monitors-list"></div>
 
-        <div class="section-label">Global Shortcuts</div>
-        <div class="group-card" id="set-hotkeys-list"></div>
-
-        <div style="margin-top:14px;display:flex;justify-content:flex-end;">
-          <button class="btn sm" id="btn-reset-hotkeys">Reset Defaults</button>
-        </div>
-      </section>
-
-      <!-- TAB: APPEARANCE -->
-      <section class="tab-page hidden" id="tab-appearance">
-        <h1 class="page-title">Appearance</h1>
-        <p class="page-subtitle">Configure visual theme, OLED contrast, and accent color.</p>
-
-        <div class="section-label">Theme</div>
-        <div class="group-card">
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Theme</div>
-              <div class="setting-desc">True OLED dark (#070708), crisp light, or follow Windows</div>
-            </div>
-            <div class="setting-control">
-              <div class="segmented" id="set-theme-seg">
-                <button data-theme-val="system">System</button>
-                <button data-theme-val="light">Light</button>
-                <button data-theme-val="dark">Dark</button>
+            <div class="section-label">OLED Night Dimming &amp; Behavior</div>
+            <div class="group-card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">OLED Extra Dim Overlay</div>
+                  <div class="setting-desc">Pure-black click-through filter to dim smoothly below 0% hardware brightness</div>
+                </div>
+                <div class="setting-control">
+                  <div class="toggle" id="set-oled-toggle"></div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Extra Dim Intensity</div>
+                  <div class="setting-desc">Overlay opacity when OLED Extra Dim is active</div>
+                </div>
+                <div class="setting-control" style="width:240px;">
+                  <input type="range" min="5" max="75" value="30" class="slider" id="set-oled-slider" />
+                  <span class="val-num" id="set-oled-val">30%</span>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Hotkey Brightness Step</div>
+                  <div class="setting-desc">Increment per brightness shortcut press</div>
+                </div>
+                <div class="setting-control">
+                  <div class="segmented" id="set-bright-step">
+                    <button data-step="5">5%</button>
+                    <button data-step="10">10%</button>
+                    <button data-step="15">15%</button>
+                  </div>
+                </div>
+              </div>
+              <div class="setting-row" id="row-twinkle-tray">
+                <div class="setting-info">
+                  <div class="setting-title">Twinkle Tray</div>
+                  <div class="setting-desc" id="twinkle-desc">Checking...</div>
+                </div>
+                <div class="setting-control">
+                  <button class="btn sm" id="btn-stop-twinkle">Close Twinkle Tray</button>
+                </div>
               </div>
             </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Contrast</div>
-              <div class="setting-desc">Strong mode deepens backgrounds to pure #000000 for OLED</div>
+          </section>
+
+          <!-- TAB: MOUSE (UNIVERSAL PLUG-AND-PLAY) -->
+          <section class="tab-page hidden" id="tab-mouse">
+            <h1 class="page-title">Mouse</h1>
+            <p class="page-subtitle">Automatically detects any USB or wireless mouse — with direct HID++ 2.0 sensor control for Logitech G devices.</p>
+
+            <div class="section-label">Detected Hardware (Plug &amp; Play)</div>
+            <div class="group-card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title" id="set-mouse-name">Detecting Mouse...</div>
+                  <div class="setting-desc" id="set-mouse-meta">USB / Wireless HID</div>
+                </div>
+                <div class="setting-control" id="set-mouse-head-actions">
+                  <span class="badge ok" id="set-mouse-bat">--</span>
+                </div>
+              </div>
+              <div class="device-pills" id="set-detected-mice-list"></div>
             </div>
-            <div class="setting-control">
-              <div class="segmented" id="set-contrast-seg">
-                <button data-contrast-val="default">Default</button>
-                <button data-contrast-val="strong">Strong</button>
+
+            <div id="mouse-hidpp-section">
+              <div class="section-label">Direct Sensor &amp; Polling (HID++ 2.0)</div>
+              <div class="group-card">
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-title">DPI Presets</div>
+                    <div class="setting-desc">Instant hardware sensitivity switch</div>
+                  </div>
+                  <div class="setting-control">
+                    <div class="pill-group" id="set-dpi-pills"></div>
+                  </div>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-title">Custom X / Y DPI</div>
+                    <div class="setting-desc">Independent horizontal &amp; vertical DPI (100 – 32,000)</div>
+                  </div>
+                  <div class="setting-control">
+                    <input type="number" class="num-input" id="inp-dpi-x" min="100" max="32000" step="50" value="800" />
+                    <span style="color:var(--fg-dim);font-size:11px;">×</span>
+                    <input type="number" class="num-input" id="inp-dpi-y" min="100" max="32000" step="50" value="800" />
+                    <button class="btn sm" id="btn-apply-dpi">Apply</button>
+                  </div>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-title">Polling Rate</div>
+                    <div class="setting-desc">Wireless report rate (higher uses more battery)</div>
+                  </div>
+                  <div class="setting-control">
+                    <div class="segmented" id="set-polling-group"></div>
+                  </div>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-title">Lift-Off Distance (LOD)</div>
+                    <div class="setting-desc">Optical sensor tracking cutoff height</div>
+                  </div>
+                  <div class="setting-control">
+                    <div class="segmented" id="set-lod-group">
+                      <button data-lod="1">Low</button>
+                      <button data-lod="2">Medium</button>
+                      <button data-lod="3">High</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-title">Onboard Profile Slot</div>
+                    <div class="setting-desc">Switch saved onboard memory profiles</div>
+                  </div>
+                  <div class="setting-control">
+                    <div class="segmented" id="set-mouse-profiles">
+                      <button data-slot="1">1</button>
+                      <button data-slot="2">2</button>
+                      <button data-slot="3">3</button>
+                      <button data-slot="4">4</button>
+                      <button data-slot="5">5</button>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Accent</div>
-              <div class="setting-desc">Highlight color for sliders, active pills, and toggles</div>
-            </div>
-            <div class="setting-control">
-              <div class="swatch-row" id="set-accent-swatches">
-                <button class="swatch" data-color="#2F71E3" style="background:#2F71E3"></button>
-                <button class="swatch" data-color="#5E6AD2" style="background:#5E6AD2"></button>
-                <button class="swatch" data-color="#10B981" style="background:#10B981"></button>
-                <button class="swatch" data-color="#F59E0B" style="background:#F59E0B"></button>
-                <button class="swatch" data-color="#EF4444" style="background:#EF4444"></button>
-                <button class="swatch" data-color="#A855F7" style="background:#A855F7"></button>
+
+            <div class="section-label">Universal Windows Pointer</div>
+            <div class="group-card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Pointer Speed</div>
+                  <div class="setting-desc">Windows cursor multiplier (10 / 20 is 1:1 raw input)</div>
+                </div>
+                <div class="setting-control" style="width:230px;">
+                  <input type="range" min="1" max="20" value="10" class="slider" id="set-ptr-speed" />
+                  <span class="val-num" id="set-ptr-val">10</span>
+                </div>
               </div>
-              <input type="text" class="hex-input" id="inp-accent-hex" value="#2F71E3" maxlength="7" />
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Enhance Pointer Precision</div>
+                  <div class="setting-desc">Windows mouse acceleration (recommended Off for games)</div>
+                </div>
+                <div class="setting-control">
+                  <div class="toggle" id="set-ptr-accel"></div>
+                </div>
+              </div>
+              <div class="setting-row" id="row-companion-apps">
+                <div class="setting-info">
+                  <div class="setting-title">Vendor Companion Apps</div>
+                  <div class="setting-desc">Auto-detected peripheral software on this PC</div>
+                </div>
+                <div class="setting-control" id="set-companion-btns"></div>
+              </div>
             </div>
-          </div>
-        </div>
-      </section>
+          </section>
 
-      <!-- TAB: GENERAL -->
-      <section class="tab-page hidden" id="tab-general">
-        <h1 class="page-title">General</h1>
-        <p class="page-subtitle">Startup, notifications, and app lifecycle.</p>
+          <!-- TAB: KEYBINDINGS -->
+          <section class="tab-page hidden" id="tab-keybindings">
+            <h1 class="page-title">Keybindings</h1>
+            <p class="page-subtitle">Global shortcuts that work anywhere — even in fullscreen games. Click a pill to record.</p>
 
-        <div class="section-label">System</div>
-        <div class="group-card">
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Launch at Windows Startup</div>
-              <div class="setting-desc">Start minimized in the Windows taskbar notification area</div>
+            <div class="section-label">Global Shortcuts</div>
+            <div class="group-card" id="set-hotkeys-list"></div>
+
+            <div style="margin-top:16px;display:flex;justify-content:flex-end;">
+              <button class="btn sm" id="btn-reset-hotkeys">Reset Defaults</button>
             </div>
-            <div class="setting-control">
-              <div class="toggle" id="set-startup-toggle"></div>
+          </section>
+
+          <!-- TAB: APPEARANCE -->
+          <section class="tab-page hidden" id="tab-appearance">
+            <h1 class="page-title">Appearance</h1>
+            <p class="page-subtitle">Configure visual theme, OLED contrast, and accent color.</p>
+
+            <div class="section-label">Theme</div>
+            <div class="group-card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Theme</div>
+                  <div class="setting-desc">True OLED dark (#070708), crisp light, or follow Windows</div>
+                </div>
+                <div class="setting-control">
+                  <div class="segmented" id="set-theme-seg">
+                    <button data-theme-val="system">System</button>
+                    <button data-theme-val="light">Light</button>
+                    <button data-theme-val="dark">Dark</button>
+                  </div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Contrast</div>
+                  <div class="setting-desc">Strong mode deepens backgrounds to pure #000000 for OLED</div>
+                </div>
+                <div class="setting-control">
+                  <div class="segmented" id="set-contrast-seg">
+                    <button data-contrast-val="default">Default</button>
+                    <button data-contrast-val="strong">Strong</button>
+                  </div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Accent</div>
+                  <div class="setting-desc">Highlight color for sliders, active pills, and toggles</div>
+                </div>
+                <div class="setting-control">
+                  <div class="swatch-row" id="set-accent-swatches">
+                    <button class="swatch" data-color="#2F71E3" style="background:#2F71E3"></button>
+                    <button class="swatch" data-color="#5E6AD2" style="background:#5E6AD2"></button>
+                    <button class="swatch" data-color="#10B981" style="background:#10B981"></button>
+                    <button class="swatch" data-color="#F59E0B" style="background:#F59E0B"></button>
+                    <button class="swatch" data-color="#EF4444" style="background:#EF4444"></button>
+                    <button class="swatch" data-color="#A855F7" style="background:#A855F7"></button>
+                  </div>
+                  <input type="text" class="hex-input" id="inp-accent-hex" value="#2F71E3" maxlength="7" />
+                </div>
+              </div>
             </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Hotkey On-Screen Feedback (OSD)</div>
-              <div class="setting-desc">Show a brief click-through pill when adjusting brightness, mic, or DPI via hotkey</div>
+          </section>
+
+          <!-- TAB: GENERAL -->
+          <section class="tab-page hidden" id="tab-general">
+            <h1 class="page-title">General</h1>
+            <p class="page-subtitle">Startup, on-screen feedback, and app lifecycle.</p>
+
+            <div class="section-label">System</div>
+            <div class="group-card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Launch at Windows Startup</div>
+                  <div class="setting-desc">Start minimized in the Windows taskbar notification area</div>
+                </div>
+                <div class="setting-control">
+                  <div class="toggle" id="set-startup-toggle"></div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Hotkey On-Screen Feedback (OSD)</div>
+                  <div class="setting-desc">Show a brief click-through pill when adjusting brightness, mic, or DPI via hotkey</div>
+                </div>
+                <div class="setting-control">
+                  <div class="toggle" id="set-osd-toggle"></div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Configuration File</div>
+                  <div class="setting-desc" id="set-config-path">%APPDATA%\DeskDeck\config.json</div>
+                </div>
+                <div class="setting-control">
+                  <button class="btn sm" id="btn-open-config"><span class="ic sm" data-ic="folder"></span>Open Folder</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Quit DeskDeck</div>
+                  <div class="setting-desc">Exit completely and remove the taskbar tray widget</div>
+                </div>
+                <div class="setting-control">
+                  <button class="btn danger sm" id="btn-quit-app"><span class="ic sm" data-ic="power"></span>Quit</button>
+                </div>
+              </div>
             </div>
-            <div class="setting-control">
-              <div class="toggle" id="set-osd-toggle"></div>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Configuration File</div>
-              <div class="setting-desc" id="set-config-path">%APPDATA%\DeskDeck\config.json</div>
-            </div>
-            <div class="setting-control">
-              <button class="btn sm" id="btn-open-config">Open Folder</button>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-title">Quit DeskDeck</div>
-              <div class="setting-desc">Exit completely and remove the taskbar tray widget</div>
-            </div>
-            <div class="setting-control">
-              <button class="btn danger sm" id="btn-quit-app">Quit</button>
-            </div>
-          </div>
+          </section>
         </div>
-      </section>
-    </main>
+      </main>
     </div>
   </div>
 

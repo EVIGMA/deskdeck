@@ -30,6 +30,7 @@ pub struct AudioEndpoint {
 #[derive(Debug, Clone, Serialize)]
 pub struct Xm6Status {
     pub detected: bool,
+    pub device_name: String,
     pub pc_le_audio_driver_ready: bool,
     pub windows_le_audio_enabled: bool,
     pub device_supports_le_audio: bool,
@@ -337,14 +338,24 @@ fn inspect_xm6_status(outputs: &[AudioEndpoint], inputs: &[AudioEndpoint]) -> Xm
         }
     }
 
-    let has_xm6_endpoint = outputs.iter().any(|o| o.name.contains("WH-1000XM6"))
-        || inputs.iter().any(|i| i.name.contains("WH-1000XM6"));
+    // Detect any Bluetooth headphone / Hands-Free PnP device dynamically
+    let (hf_state, hf_id, bt_name) = find_bt_hands_free_device();
 
-    // Check Hands-Free PnP device state via fast registry / enum check
-    let (hf_state, hf_id) = find_xm6_hands_free_device();
+    let detected_name = if let Some(n) = bt_name {
+        n
+    } else if let Some(o) = outputs.iter().find(|o| o.name.contains("Headphones")) {
+        o.name.clone()
+    } else {
+        "Bluetooth Audio".into()
+    };
 
-    let (mode_label, is_mic_safe_stereo) = if !has_xm6_endpoint && !dev_classic && !dev_le {
-        ("WH-1000XM6 Disconnected".into(), true)
+    let has_bt_endpoint = outputs
+        .iter()
+        .any(|o| o.name.contains("Headphones") || o.name.contains(&detected_name))
+        || inputs.iter().any(|i| i.name.contains(&detected_name));
+
+    let (mode_label, is_mic_safe_stereo) = if !has_bt_endpoint && !dev_classic && !dev_le {
+        ("No Bluetooth Headset Active".into(), true)
     } else if dev_le {
         ("LE Audio · Super Wideband Stereo".into(), true)
     } else if hf_state == "disabled" {
@@ -354,7 +365,8 @@ fn inspect_xm6_status(outputs: &[AudioEndpoint], inputs: &[AudioEndpoint]) -> Xm
     };
 
     Xm6Status {
-        detected: has_xm6_endpoint || hf_id.is_some(),
+        detected: has_bt_endpoint || hf_id.is_some(),
+        device_name: detected_name,
         pc_le_audio_driver_ready: pc_le_ready,
         windows_le_audio_enabled: win_le_enabled,
         device_supports_le_audio: dev_le,
@@ -366,38 +378,46 @@ fn inspect_xm6_status(outputs: &[AudioEndpoint], inputs: &[AudioEndpoint]) -> Xm
     }
 }
 
-fn find_xm6_hands_free_device() -> (String, Option<String>) {
-    // Check BTHHFENUM\BTHHFPAUDIO entries in registry for WH-1000XM6 Hands-Free
+fn find_bt_hands_free_device() -> (String, Option<String>, Option<String>) {
+    // Check BTHHFENUM\BTHHFPAUDIO entries in registry for any connected Bluetooth headset
     unsafe {
         let base = to_wide(r"SYSTEM\CurrentControlSet\Enum\BTHHFENUM\BTHHFPAUDIO");
         let mut h_base = HKEY::default();
         if RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(base.as_ptr()), 0, KEY_READ, &mut h_base).is_ok() {
             let subkeys = reg_enum_subkeys(h_base);
+            let mut fallback: Option<(String, Option<String>, Option<String>)> = None;
             for sk in subkeys {
                 let mut h_inst = HKEY::default();
                 let sk_w = to_wide(&sk);
                 if RegOpenKeyExW(h_base, PCWSTR(sk_w.as_ptr()), 0, KEY_READ, &mut h_inst).is_ok() {
                     let friendly = reg_read_string(h_inst, "FriendlyName").unwrap_or_default();
-                    if friendly.contains("WH-1000XM6") {
-                        let config_flags = reg_read_dword(h_inst, "ConfigFlags").unwrap_or(0);
-                        let _ = RegCloseKey(h_inst);
-                        let _ = RegCloseKey(h_base);
+                    let config_flags = reg_read_dword(h_inst, "ConfigFlags").unwrap_or(0);
+                    let _ = RegCloseKey(h_inst);
+                    if !friendly.is_empty() {
+                        let clean_name = friendly.replace(" Hands-Free", "").trim().to_string();
                         let inst_id = format!(r"BTHHFENUM\BTHHFPAUDIO\{}", sk);
-                        // CONFIGFLAG_DISABLED = 0x00000001
                         let state = if (config_flags & 0x1) != 0 {
                             "disabled".to_string()
                         } else {
                             "enabled".to_string()
                         };
-                        return (state, Some(inst_id));
+                        if friendly.contains("WH-1000") {
+                            let _ = RegCloseKey(h_base);
+                            return (state, Some(inst_id), Some(clean_name));
+                        }
+                        if fallback.is_none() {
+                            fallback = Some((state, Some(inst_id), Some(clean_name)));
+                        }
                     }
-                    let _ = RegCloseKey(h_inst);
                 }
             }
             let _ = RegCloseKey(h_base);
+            if let Some(fb) = fallback {
+                return fb;
+            }
         }
     }
-    ("not_found".into(), None)
+    ("not_found".into(), None, None)
 }
 
 fn reg_read_string(hkey: HKEY, name: &str) -> Option<String> {
@@ -428,8 +448,8 @@ fn reg_read_string(hkey: HKEY, name: &str) -> Option<String> {
 }
 
 pub fn toggle_xm6_hands_free(enable: bool) -> Result<(), String> {
-    let (_, inst_id) = find_xm6_hands_free_device();
-    let id = inst_id.ok_or_else(|| "WH-1000XM6 Hands-Free device not found".to_string())?;
+    let (_, inst_id, _) = find_bt_hands_free_device();
+    let id = inst_id.ok_or_else(|| "Bluetooth Hands-Free device not found".to_string())?;
     let flag = if enable { "/enable-device" } else { "/disable-device" };
     let params = format!("{} \"{}\"", flag, id);
     crate::startup::shell_exec("runas", "pnputil.exe", &params)

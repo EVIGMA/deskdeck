@@ -3,6 +3,7 @@
 mod audio;
 mod config;
 mod hotkeys;
+mod hotplug;
 mod monitor;
 mod mouse;
 mod overlay;
@@ -16,6 +17,7 @@ use monitor::MonitorController;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
@@ -39,11 +41,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     WS_EX_TOOLWINDOW,
 };
+use wry::http::Response;
 use wry::{WebContext, WebView, WebViewBuilder};
 
 const HTML_TEMPLATE: &str = include_str!("../ui/index.html");
 const CSS_BUNDLE: &str = include_str!("../ui/style.css");
+const ICONS_BUNDLE: &str = include_str!("../ui/icons.js");
 const JS_BUNDLE: &str = include_str!("../ui/app.js");
+const GOOGLE_SANS_WOFF2: &[u8] = include_bytes!("../ui/assets/GoogleSansFlex.woff2");
 
 #[derive(Debug)]
 pub enum UserEvent {
@@ -52,6 +57,34 @@ pub enum UserEvent {
     ShowMain,
     MenuAction(String),
     Hotkey(u32),
+    DeviceHotplug,
+    HwStateUpdated(Option<String>),
+}
+
+enum HwCommand {
+    RefreshAll { refresh_monitors: bool, toast: Option<String> },
+    RefreshAudio,
+    RefreshMouse,
+    SetVolume { is_input: bool, val: u32 },
+    SetMute { is_input: bool, muted: bool },
+    ToggleMicMute { show_osd: bool },
+    SetDefaultAudio { device_id: String },
+    SetDpi { dpi_x: u16, dpi_y: u16, lod: Option<u8>, show_osd: bool },
+    CycleDpi { presets: Vec<u16>, show_osd: bool },
+    SetPollingRate { hz: u16 },
+    SetMouseProfile { slot: u8 },
+    SetPointerSpeed { speed: u32 },
+    SetPointerAccel { enabled: bool },
+    StopTwinkleTray,
+}
+
+#[derive(Clone)]
+struct CachedHw {
+    monitors: Vec<monitor::MonitorInfo>,
+    audio: audio::AudioState,
+    mouse: mouse::MouseState,
+    startup_enabled: bool,
+    twinkle_tray_running: bool,
 }
 
 #[derive(Serialize)]
@@ -67,7 +100,10 @@ struct FullState {
 }
 
 fn build_html(mode: &str) -> String {
-    let injected_js = format!("window.__DESKDECK_MODE__ = {:?};\n{}", mode, JS_BUNDLE);
+    let injected_js = format!(
+        "window.__DESKDECK_MODE__ = {:?};\n{}\n{}",
+        mode, ICONS_BUNDLE, JS_BUNDLE
+    );
     HTML_TEMPLATE
         .replace("/*__INLINE_CSS__*/", CSS_BUNDLE)
         .replace("/*__INLINE_JS__*/", &injected_js)
@@ -90,7 +126,6 @@ fn style_win11_window(window: &Window, dark: bool, skip_taskbar: bool) {
             &round as *const u32 as *const _,
             4,
         );
-        // Subtle native Win11 DWM drop shadow on frameless windows
         let margins = MARGINS {
             cxLeftWidth: 1,
             cxRightWidth: 1,
@@ -127,7 +162,7 @@ fn get_work_area(window: &Window) -> (f64, f64, f64, f64) {
 
 fn position_flyout_bottom_right(window: &Window, logical_w: f64, logical_h: f64) {
     let (_, _, work_right, work_bottom) = get_work_area(window);
-    let margin = 12.0;
+    let margin = 14.0;
     let x = (work_right - logical_w - margin).max(8.0);
     let y = (work_bottom - logical_h - margin).max(8.0);
     window.set_outer_position(LogicalPosition::new(x, y));
@@ -196,27 +231,23 @@ fn is_window_or_child_foreground(window: &Window) -> bool {
     }
 }
 
-fn push_state(
+/// Instant (< 1 ms) push from in-memory cached hardware snapshot — NEVER blocks the UI thread!
+fn push_cached_state(
     flyout_wv: &WebView,
     settings_wv: &WebView,
     cfg: &AppConfig,
-    mon_ctrl: &MonitorController,
+    cache: &Arc<Mutex<CachedHw>>,
     hk_errors: &HashMap<String, String>,
-    refresh_hw: bool,
 ) {
-    let monitors = if refresh_hw {
-        mon_ctrl.refresh()
-    } else {
-        mon_ctrl.get_cached()
-    };
+    let hw = cache.lock().unwrap().clone();
     let state = FullState {
         config: cfg.clone(),
-        monitors,
-        audio: audio::get_audio_state(),
-        mouse: mouse::get_mouse_state(),
+        monitors: hw.monitors,
+        audio: hw.audio,
+        mouse: hw.mouse,
         hotkey_errors: hk_errors.clone(),
-        startup_enabled: startup::is_startup_enabled(),
-        twinkle_tray_running: startup::is_twinkle_tray_running(),
+        startup_enabled: hw.startup_enabled,
+        twinkle_tray_running: hw.twinkle_tray_running,
         config_path: AppConfig::config_path().display().to_string(),
     };
     if let Ok(json) = serde_json::to_string(&state) {
@@ -235,8 +266,206 @@ fn push_toast(settings_wv: &WebView, msg: &str) {
     }
 }
 
+fn spawn_hw_worker(
+    mon_ctrl: MonitorController,
+    cache: Arc<Mutex<CachedHw>>,
+    proxy: EventLoopProxy<UserEvent>,
+) -> mpsc::Sender<HwCommand> {
+    let (tx, rx) = mpsc::channel::<HwCommand>();
+
+    // Gentle periodic background refresh (every 30s) for live battery % updates
+    let tx_poll = tx.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(30));
+        let _ = tx_poll.send(HwCommand::RefreshMouse);
+    });
+
+    std::thread::spawn(move || {
+        while let Ok(cmd) = rx.recv() {
+            match cmd {
+                HwCommand::RefreshAll { refresh_monitors, toast } => {
+                    let monitors = if refresh_monitors {
+                        mon_ctrl.refresh()
+                    } else {
+                        mon_ctrl.get_cached()
+                    };
+                    let aud = audio::get_audio_state();
+                    let ms = mouse::get_mouse_state();
+                    let su = startup::is_startup_enabled();
+                    let tt = startup::is_twinkle_tray_running();
+                    if let Ok(mut g) = cache.lock() {
+                        g.monitors = monitors;
+                        g.audio = aud;
+                        g.mouse = ms;
+                        g.startup_enabled = su;
+                        g.twinkle_tray_running = tt;
+                    }
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(toast));
+                }
+                HwCommand::RefreshAudio => {
+                    let aud = audio::get_audio_state();
+                    if let Ok(mut g) = cache.lock() {
+                        g.audio = aud;
+                    }
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(None));
+                }
+                HwCommand::RefreshMouse => {
+                    let ms = mouse::get_mouse_state();
+                    if let Ok(mut g) = cache.lock() {
+                        g.mouse = ms;
+                    }
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(None));
+                }
+                HwCommand::SetVolume { is_input, val } => {
+                    let _ = audio::set_endpoint_volume(is_input, val);
+                    if let Ok(mut g) = cache.lock() {
+                        if is_input {
+                            g.audio.mic_volume = val;
+                        } else {
+                            g.audio.master_volume = val;
+                        }
+                    }
+                }
+                HwCommand::SetMute { is_input, muted } => {
+                    let _ = audio::set_endpoint_mute(is_input, muted);
+                    let aud = audio::get_audio_state();
+                    if let Ok(mut g) = cache.lock() {
+                        g.audio = aud;
+                    }
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(None));
+                }
+                HwCommand::ToggleMicMute { show_osd } => {
+                    if let Ok(muted) = audio::toggle_mic_mute() {
+                        if show_osd {
+                            overlay::show_osd(if muted { "Mic  Muted" } else { "Mic  Live" });
+                        }
+                        let aud = audio::get_audio_state();
+                        if let Ok(mut g) = cache.lock() {
+                            g.audio = aud;
+                        }
+                        let _ = proxy.send_event(UserEvent::HwStateUpdated(None));
+                    }
+                }
+                HwCommand::SetDefaultAudio { device_id } => {
+                    let _ = audio::set_default_device(&device_id);
+                    let aud = audio::get_audio_state();
+                    if let Ok(mut g) = cache.lock() {
+                        g.audio = aud;
+                    }
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(None));
+                }
+                HwCommand::SetDpi { dpi_x, dpi_y, lod, show_osd } => {
+                    let toast = match mouse::set_mouse_dpi(dpi_x, dpi_y, lod) {
+                        Ok(_) => {
+                            if show_osd {
+                                overlay::show_osd(&format!("Mouse  {} DPI", dpi_x));
+                            }
+                            if let Ok(mut g) = cache.lock() {
+                                g.mouse.dpi_x = Some(dpi_x);
+                                g.mouse.dpi_y = Some(dpi_y);
+                                if let Some(l) = lod {
+                                    g.mouse.lod = Some(l);
+                                }
+                            }
+                            Some(format!("Applied {}×{} DPI", dpi_x, dpi_y))
+                        }
+                        Err(e) => Some(e),
+                    };
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(toast));
+                }
+                HwCommand::CycleDpi { presets, show_osd } => {
+                    let cur = cache.lock().unwrap().mouse.dpi_x.unwrap_or(800);
+                    let idx = presets
+                        .iter()
+                        .position(|&d| d == cur)
+                        .map(|i| (i + 1) % presets.len())
+                        .unwrap_or(0);
+                    let next_dpi = presets[idx];
+                    if mouse::set_mouse_dpi(next_dpi, next_dpi, None).is_ok() {
+                        if show_osd {
+                            overlay::show_osd(&format!("Mouse  {} DPI", next_dpi));
+                        }
+                        if let Ok(mut g) = cache.lock() {
+                            g.mouse.dpi_x = Some(next_dpi);
+                            g.mouse.dpi_y = Some(next_dpi);
+                        }
+                        let _ = proxy.send_event(UserEvent::HwStateUpdated(None));
+                    }
+                }
+                HwCommand::SetPollingRate { hz } => {
+                    let toast = match mouse::set_polling_rate(hz) {
+                        Ok(_) => {
+                            if let Ok(mut g) = cache.lock() {
+                                g.mouse.polling_hz = Some(hz);
+                            }
+                            Some(format!("Polling rate set to {} Hz", hz))
+                        }
+                        Err(e) => Some(e),
+                    };
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(toast));
+                }
+                HwCommand::SetMouseProfile { slot } => {
+                    let toast = match mouse::set_onboard_profile(slot) {
+                        Ok(_) => {
+                            let ms = mouse::get_mouse_state();
+                            if let Ok(mut g) = cache.lock() {
+                                g.mouse = ms;
+                            }
+                            Some(format!("Switched to Onboard Profile {}", slot))
+                        }
+                        Err(e) => Some(e),
+                    };
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(toast));
+                }
+                HwCommand::SetPointerSpeed { speed } => {
+                    let _ = mouse::set_windows_pointer_speed(speed);
+                    if let Ok(mut g) = cache.lock() {
+                        g.mouse.pointer_speed = speed;
+                    }
+                }
+                HwCommand::SetPointerAccel { enabled } => {
+                    let _ = mouse::set_enhance_pointer_precision(enabled);
+                    if let Ok(mut g) = cache.lock() {
+                        g.mouse.enhance_pointer_precision = enabled;
+                    }
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(None));
+                }
+                HwCommand::StopTwinkleTray => {
+                    let _ = startup::stop_twinkle_tray();
+                    std::thread::sleep(Duration::from_millis(250));
+                    let tt = startup::is_twinkle_tray_running();
+                    if let Ok(mut g) = cache.lock() {
+                        g.twinkle_tray_running = tt;
+                    }
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(Some("Closed Twinkle Tray".into())));
+                }
+            }
+        }
+    });
+
+    tx
+}
+
+fn attach_app_protocol(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
+    builder.with_custom_protocol("deskdeck".into(), |_id, req| {
+        let path = req.uri().path();
+        if path.ends_with("GoogleSansFlex.woff2") {
+            return Response::builder()
+                .header("Content-Type", "font/woff2")
+                .header("Cache-Control", "public, max-age=31536000")
+                .body(std::borrow::Cow::Borrowed(GOOGLE_SANS_WOFF2))
+                .unwrap();
+        }
+        let mode = if path.contains("flyout") { "flyout" } else { "settings" };
+        let html = build_html(mode).into_bytes();
+        Response::builder()
+            .header("Content-Type", "text/html; charset=utf-8")
+            .body(std::borrow::Cow::Owned(html))
+            .unwrap()
+    })
+}
+
 fn main() {
-    // Allow exporting icon file via `--write-ico <path>` for crisp Desktop/Start Menu shortcuts
     let args: Vec<String> = std::env::args().collect();
     if args.len() >= 3 && args[1] == "--write-ico" {
         let _ = tray::write_ico_file(std::path::Path::new(&args[2]));
@@ -249,7 +478,6 @@ fn main() {
 
     let start_minimized = args.iter().any(|a| a == "--minimized");
 
-    // Ensure icon exists next to executable for shortcuts
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let ico_path = dir.join("deskdeck.ico");
@@ -264,6 +492,15 @@ fn main() {
     overlay::set_oled_dim(cfg.oled_dim_enabled, cfg.oled_dim_level);
 
     let mon_ctrl = MonitorController::new();
+    let initial_hw = CachedHw {
+        monitors: mon_ctrl.get_cached(),
+        audio: audio::get_audio_state(),
+        mouse: mouse::get_mouse_state(),
+        startup_enabled: startup::is_startup_enabled(),
+        twinkle_tray_running: startup::is_twinkle_tray_running(),
+    };
+    let hw_cache = Arc::new(Mutex::new(initial_hw));
+
     let mut hk_ctrl = HotkeyController::new().ok();
     let mut hk_errors = hk_ctrl
         .as_mut()
@@ -272,8 +509,11 @@ fn main() {
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy: EventLoopProxy<UserEvent> = event_loop.create_proxy();
+
     spawn_wake_listener(proxy.clone());
     tray::init_tray(proxy.clone());
+    hotplug::init_hotplug(proxy.clone());
+    let hw_tx = spawn_hw_worker(mon_ctrl.clone(), hw_cache.clone(), proxy.clone());
 
     let p_hk = proxy.clone();
     GlobalHotKeyEvent::set_event_handler(Some(move |ev: GlobalHotKeyEvent| {
@@ -282,7 +522,6 @@ fn main() {
         }
     }));
 
-    // Store WebView2 user data cleanly in %APPDATA%\DeskDeck\webview
     let web_data_dir = AppConfig::config_path()
         .parent()
         .map(|p| p.join("webview"))
@@ -290,9 +529,9 @@ fn main() {
     let _ = std::fs::create_dir_all(&web_data_dir);
     let mut web_ctx = WebContext::new(Some(web_data_dir));
 
-    // 1. Compact Tray Flyout Widget
-    let flyout_w = 368.0;
-    let flyout_h = 432.0;
+    // 1. Compact Spacey Tray Flyout Widget
+    let flyout_w = 384.0;
+    let flyout_h = 468.0;
     let flyout_win = WindowBuilder::new()
         .with_title("DeskDeck Quick Panel")
         .with_inner_size(LogicalSize::new(flyout_w, flyout_h))
@@ -306,21 +545,21 @@ fn main() {
     position_flyout_bottom_right(&flyout_win, flyout_w, flyout_h);
 
     let p_ipc1 = proxy.clone();
-    let flyout_wv = WebViewBuilder::with_web_context(&mut web_ctx)
-        .with_html(build_html("flyout"))
+    let flyout_wv = attach_app_protocol(WebViewBuilder::with_web_context(&mut web_ctx))
+        .with_url("http://deskdeck.localhost/flyout")
         .with_ipc_handler(move |req| {
             let _ = p_ipc1.send_event(UserEvent::Ipc(req.body().to_string()));
         })
         .build(&flyout_win)
         .expect("Failed to build flyout WebView");
 
-    // 2. Unminimized Main Window (Antigravity-style frameless OLED window)
-    let main_w = 900.0;
-    let main_h = 620.0;
+    // 2. Unminimized Main Window (Spacey Antigravity-style frameless OLED window)
+    let main_w = 960.0;
+    let main_h = 650.0;
     let settings_win = WindowBuilder::new()
         .with_title("DeskDeck")
         .with_inner_size(LogicalSize::new(main_w, main_h))
-        .with_min_inner_size(LogicalSize::new(720.0, 500.0))
+        .with_min_inner_size(LogicalSize::new(760.0, 520.0))
         .with_decorations(false)
         .with_visible(false)
         .build(&event_loop)
@@ -329,8 +568,8 @@ fn main() {
     center_window_on_work_area(&settings_win, main_w, main_h);
 
     let p_ipc2 = proxy.clone();
-    let settings_wv = WebViewBuilder::with_web_context(&mut web_ctx)
-        .with_html(build_html("settings"))
+    let settings_wv = attach_app_protocol(WebViewBuilder::with_web_context(&mut web_ctx))
+        .with_url("http://deskdeck.localhost/settings")
         .with_ipc_handler(move |req| {
             let _ = p_ipc2.send_event(UserEvent::Ipc(req.body().to_string()));
         })
@@ -349,16 +588,19 @@ fn main() {
                             flyout_visible: &mut bool,
                             last_show: &mut Instant,
                             cfg: &AppConfig,
-                            mon_ctrl: &MonitorController,
-                            hk_errors: &HashMap<String, String>| {
+                            hw_cache: &Arc<Mutex<CachedHw>>,
+                            hk_errors: &HashMap<String, String>,
+                            hw_tx: &mpsc::Sender<HwCommand>| {
         position_flyout_bottom_right(flyout_win, flyout_w, flyout_h);
-        push_state(flyout_wv, settings_wv, cfg, mon_ctrl, hk_errors, false);
+        push_cached_state(flyout_wv, settings_wv, cfg, hw_cache, hk_errors);
         flyout_win.set_visible(true);
         bring_window_to_front(flyout_win, true);
         flyout_win.set_focus();
         let _ = flyout_wv.focus();
         *flyout_visible = true;
         *last_show = Instant::now();
+        // Refresh audio/mouse asynchronously in background without stalling open!
+        let _ = hw_tx.send(HwCommand::RefreshAudio);
     };
 
     let show_main = move |flyout_win: &Window,
@@ -367,15 +609,20 @@ fn main() {
                           settings_wv: &WebView,
                           flyout_visible: &mut bool,
                           cfg: &AppConfig,
-                          mon_ctrl: &MonitorController,
-                          hk_errors: &HashMap<String, String>| {
+                          hw_cache: &Arc<Mutex<CachedHw>>,
+                          hk_errors: &HashMap<String, String>,
+                          hw_tx: &mpsc::Sender<HwCommand>| {
         flyout_win.set_visible(false);
         *flyout_visible = false;
-        push_state(flyout_wv, settings_wv, cfg, mon_ctrl, hk_errors, true);
+        push_cached_state(flyout_wv, settings_wv, cfg, hw_cache, hk_errors);
         settings_win.set_visible(true);
         bring_window_to_front(settings_win, false);
         settings_win.set_focus();
         let _ = settings_wv.focus();
+        let _ = hw_tx.send(HwCommand::RefreshAll {
+            refresh_monitors: false,
+            toast: None,
+        });
     };
 
     let toggle_flyout = move |flyout_win: &Window,
@@ -385,9 +632,10 @@ fn main() {
                               last_show: &mut Instant,
                               last_blur: &Instant,
                               cfg: &AppConfig,
-                              mon_ctrl: &MonitorController,
-                              hk_errors: &HashMap<String, String>| {
-        if *flyout_visible || last_blur.elapsed() < Duration::from_millis(250) {
+                              hw_cache: &Arc<Mutex<CachedHw>>,
+                              hk_errors: &HashMap<String, String>,
+                              hw_tx: &mpsc::Sender<HwCommand>| {
+        if *flyout_visible || last_blur.elapsed() < Duration::from_millis(220) {
             flyout_win.set_visible(false);
             *flyout_visible = false;
         } else {
@@ -398,8 +646,9 @@ fn main() {
                 flyout_visible,
                 last_show,
                 cfg,
-                mon_ctrl,
+                hw_cache,
                 hk_errors,
+                hw_tx,
             );
         }
     };
@@ -417,8 +666,9 @@ fn main() {
                         &settings_wv,
                         &mut flyout_visible,
                         &cfg,
-                        &mon_ctrl,
+                        &hw_cache,
                         &hk_errors,
+                        &hw_tx,
                     );
                 }
             }
@@ -443,6 +693,18 @@ fn main() {
                 }
                 _ => {}
             },
+            Event::UserEvent(UserEvent::DeviceHotplug) => {
+                let _ = hw_tx.send(HwCommand::RefreshAll {
+                    refresh_monitors: true,
+                    toast: Some("Device change detected".into()),
+                });
+            }
+            Event::UserEvent(UserEvent::HwStateUpdated(toast)) => {
+                push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
+                if let Some(msg) = toast {
+                    push_toast(&settings_wv, &msg);
+                }
+            }
             Event::UserEvent(UserEvent::ShowMain) => {
                 show_main(
                     &flyout_win,
@@ -451,8 +713,9 @@ fn main() {
                     &settings_wv,
                     &mut flyout_visible,
                     &cfg,
-                    &mon_ctrl,
+                    &hw_cache,
                     &hk_errors,
+                    &hw_tx,
                 );
             }
             Event::UserEvent(UserEvent::TrayClick) => {
@@ -464,8 +727,9 @@ fn main() {
                     &mut last_flyout_show,
                     &last_flyout_blur,
                     &cfg,
-                    &mon_ctrl,
+                    &hw_cache,
                     &hk_errors,
+                    &hw_tx,
                 );
             }
             Event::UserEvent(UserEvent::MenuAction(id)) => match id.as_str() {
@@ -477,8 +741,9 @@ fn main() {
                         &mut flyout_visible,
                         &mut last_flyout_show,
                         &cfg,
-                        &mon_ctrl,
+                        &hw_cache,
                         &hk_errors,
+                        &hw_tx,
                     );
                 }
                 "open_settings" => {
@@ -489,8 +754,9 @@ fn main() {
                         &settings_wv,
                         &mut flyout_visible,
                         &cfg,
-                        &mon_ctrl,
+                        &hw_cache,
                         &hk_errors,
+                        &hw_tx,
                     );
                 }
                 "toggle_dim" => {
@@ -504,15 +770,12 @@ fn main() {
                             "OLED Dim  Off"
                         });
                     }
-                    push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
+                    push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
                 }
                 "toggle_mic" => {
-                    if let Ok(muted) = audio::toggle_mic_mute() {
-                        if cfg.show_osd {
-                            overlay::show_osd(if muted { "Mic  Muted" } else { "Mic  Live" });
-                        }
-                        push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
-                    }
+                    let _ = hw_tx.send(HwCommand::ToggleMicMute {
+                        show_osd: cfg.show_osd,
+                    });
                 }
                 "open_ghub" => {
                     if let Some(exe) = startup::find_ghub_exe() {
@@ -542,23 +805,34 @@ fn main() {
                                 &mut last_flyout_show,
                                 &last_flyout_blur,
                                 &cfg,
-                                &mon_ctrl,
+                                &hw_cache,
                                 &hk_errors,
+                                &hw_tx,
                             );
                         }
                         "brightness_up" => {
                             let val = mon_ctrl.step_brightness_all(cfg.brightness_step as i32);
+                            if let Ok(mut g) = hw_cache.lock() {
+                                for m in &mut g.monitors {
+                                    m.brightness = val;
+                                }
+                            }
                             if cfg.show_osd {
                                 overlay::show_osd(&format!("Brightness  {}%", val));
                             }
-                            push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
+                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
                         }
                         "brightness_down" => {
                             let val = mon_ctrl.step_brightness_all(-(cfg.brightness_step as i32));
+                            if let Ok(mut g) = hw_cache.lock() {
+                                for m in &mut g.monitors {
+                                    m.brightness = val;
+                                }
+                            }
                             if cfg.show_osd {
                                 overlay::show_osd(&format!("Brightness  {}%", val));
                             }
-                            push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
+                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
                         }
                         "toggle_oled_dim" => {
                             cfg.oled_dim_enabled = !cfg.oled_dim_enabled;
@@ -571,32 +845,18 @@ fn main() {
                                     "OLED Dim  Off"
                                 });
                             }
-                            push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
+                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
                         }
                         "toggle_mic_mute" => {
-                            if let Ok(muted) = audio::toggle_mic_mute() {
-                                if cfg.show_osd {
-                                    overlay::show_osd(if muted { "Mic  Muted" } else { "Mic  Live" });
-                                }
-                                push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
-                            }
+                            let _ = hw_tx.send(HwCommand::ToggleMicMute {
+                                show_osd: cfg.show_osd,
+                            });
                         }
                         "cycle_dpi" => {
-                            let ms = mouse::get_mouse_state();
-                            let cur = ms.dpi_x.unwrap_or(800);
-                            let idx = cfg
-                                .dpi_presets
-                                .iter()
-                                .position(|&d| d == cur)
-                                .map(|i| (i + 1) % cfg.dpi_presets.len())
-                                .unwrap_or(0);
-                            let next_dpi = cfg.dpi_presets[idx];
-                            if mouse::set_mouse_dpi(next_dpi, next_dpi, None).is_ok() {
-                                if cfg.show_osd {
-                                    overlay::show_osd(&format!("Mouse  {} DPI", next_dpi));
-                                }
-                                push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
-                            }
+                            let _ = hw_tx.send(HwCommand::CycleDpi {
+                                presets: cfg.dpi_presets.clone(),
+                                show_osd: cfg.show_osd,
+                            });
                         }
                         "open_ghub" => {
                             if let Some(exe) = startup::find_ghub_exe() {
@@ -612,10 +872,13 @@ fn main() {
                     let cmd = v.get("cmd").and_then(|c| c.as_str()).unwrap_or("");
                     match cmd {
                         "init" => {
-                            push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
+                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
                         }
                         "refresh" => {
-                            push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, true);
+                            let _ = hw_tx.send(HwCommand::RefreshAll {
+                                refresh_monitors: true,
+                                toast: Some("Devices refreshed".into()),
+                            });
                         }
                         "hide_flyout" => {
                             flyout_win.set_visible(false);
@@ -639,8 +902,9 @@ fn main() {
                                 &mut flyout_visible,
                                 &mut last_flyout_show,
                                 &cfg,
-                                &mon_ctrl,
+                                &hw_cache,
                                 &hk_errors,
+                                &hw_tx,
                             );
                         }
                         "open_settings" => {
@@ -651,19 +915,34 @@ fn main() {
                                 &settings_wv,
                                 &mut flyout_visible,
                                 &cfg,
-                                &mon_ctrl,
+                                &hw_cache,
                                 &hk_errors,
+                                &hw_tx,
                             );
                         }
                         "set_brightness" => {
                             let id = v.get("monitor_id").and_then(|s| s.as_str()).unwrap_or("all");
                             let val = v.get("value").and_then(|n| n.as_u64()).unwrap_or(50) as u32;
-                            mon_ctrl.set_brightness(id, val);
+                            let clamped = mon_ctrl.set_brightness(id, val);
+                            if let Ok(mut g) = hw_cache.lock() {
+                                for m in &mut g.monitors {
+                                    if id == "all" || m.id == id {
+                                        m.brightness = clamped;
+                                    }
+                                }
+                            }
                         }
                         "set_contrast" => {
                             let id = v.get("monitor_id").and_then(|s| s.as_str()).unwrap_or("all");
                             let val = v.get("value").and_then(|n| n.as_u64()).unwrap_or(50) as u32;
-                            mon_ctrl.set_contrast(id, val);
+                            let clamped = mon_ctrl.set_contrast(id, val);
+                            if let Ok(mut g) = hw_cache.lock() {
+                                for m in &mut g.monitors {
+                                    if id == "all" || m.id == id {
+                                        m.contrast = clamped;
+                                    }
+                                }
+                            }
                         }
                         "set_oled_dim" => {
                             cfg.oled_dim_enabled = v.get("enabled").and_then(|b| b.as_bool()).unwrap_or(false);
@@ -672,35 +951,34 @@ fn main() {
                             }
                             let _ = cfg.save();
                             overlay::set_oled_dim(cfg.oled_dim_enabled, cfg.oled_dim_level);
-                            push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
+                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
                         }
                         "set_volume" => {
                             let is_in = v.get("is_input").and_then(|b| b.as_bool()).unwrap_or(false);
                             let val = v.get("value").and_then(|n| n.as_u64()).unwrap_or(50) as u32;
-                            let _ = audio::set_endpoint_volume(is_in, val);
+                            let _ = hw_tx.send(HwCommand::SetVolume { is_input: is_in, val });
                         }
                         "set_mute" => {
                             let is_in = v.get("is_input").and_then(|b| b.as_bool()).unwrap_or(false);
                             let muted = v.get("muted").and_then(|b| b.as_bool()).unwrap_or(false);
-                            let _ = audio::set_endpoint_mute(is_in, muted);
-                            push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
+                            let _ = hw_tx.send(HwCommand::SetMute { is_input: is_in, muted });
                         }
                         "toggle_mic_mute" => {
-                            let _ = audio::toggle_mic_mute();
-                            push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
+                            let _ = hw_tx.send(HwCommand::ToggleMicMute { show_osd: false });
                         }
                         "set_default_audio" => {
                             if let Some(id) = v.get("device_id").and_then(|s| s.as_str()) {
                                 if !id.is_empty() {
-                                    let _ = audio::set_default_device(id);
-                                    push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
+                                    let _ = hw_tx.send(HwCommand::SetDefaultAudio {
+                                        device_id: id.to_string(),
+                                    });
                                 }
                             }
                         }
                         "toggle_hands_free" => {
                             let enable = v.get("enable").and_then(|b| b.as_bool()).unwrap_or(false);
                             match audio::toggle_xm6_hands_free(enable) {
-                                Ok(_) => push_toast(&settings_wv, "Requested Windows device toggle — click Refresh after UAC"),
+                                Ok(_) => push_toast(&settings_wv, "Requested Windows toggle — click Refresh after UAC"),
                                 Err(e) => push_toast(&settings_wv, &e),
                             }
                         }
@@ -708,48 +986,39 @@ fn main() {
                             let x = v.get("dpi_x").and_then(|n| n.as_u64()).unwrap_or(800) as u16;
                             let y = v.get("dpi_y").and_then(|n| n.as_u64()).unwrap_or(x as u64) as u16;
                             let lod = v.get("lod").and_then(|n| n.as_u64()).map(|n| n as u8);
-                            match mouse::set_mouse_dpi(x, y, lod) {
-                                Ok(_) => {
-                                    push_toast(&settings_wv, &format!("Applied {}×{} DPI", x, y));
-                                    push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
-                                }
-                                Err(e) => push_toast(&settings_wv, &e),
-                            }
+                            let _ = hw_tx.send(HwCommand::SetDpi {
+                                dpi_x: x,
+                                dpi_y: y,
+                                lod,
+                                show_osd: false,
+                            });
                         }
                         "set_polling_rate" => {
                             let hz = v.get("hz").and_then(|n| n.as_u64()).unwrap_or(1000) as u16;
-                            match mouse::set_polling_rate(hz) {
-                                Ok(_) => {
-                                    push_toast(&settings_wv, &format!("Polling rate set to {} Hz", hz));
-                                    push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
-                                }
-                                Err(e) => push_toast(&settings_wv, &e),
-                            }
+                            let _ = hw_tx.send(HwCommand::SetPollingRate { hz });
                         }
                         "set_mouse_profile" => {
                             let slot = v.get("slot").and_then(|n| n.as_u64()).unwrap_or(1) as u8;
-                            match mouse::set_onboard_profile(slot) {
-                                Ok(_) => {
-                                    push_toast(&settings_wv, &format!("Switched to Onboard Profile {}", slot));
-                                    push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
-                                }
-                                Err(e) => push_toast(&settings_wv, &e),
-                            }
+                            let _ = hw_tx.send(HwCommand::SetMouseProfile { slot });
                         }
                         "set_pointer_speed" => {
                             let spd = v.get("speed").and_then(|n| n.as_u64()).unwrap_or(10) as u32;
-                            let _ = mouse::set_windows_pointer_speed(spd);
+                            let _ = hw_tx.send(HwCommand::SetPointerSpeed { speed: spd });
                         }
                         "set_pointer_accel" => {
                             let en = v.get("enabled").and_then(|b| b.as_bool()).unwrap_or(false);
-                            let _ = mouse::set_enhance_pointer_precision(en);
-                            push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
+                            let _ = hw_tx.send(HwCommand::SetPointerAccel { enabled: en });
+                        }
+                        "open_app" => {
+                            if let Some(path) = v.get("path").and_then(|s| s.as_str()) {
+                                let _ = startup::shell_open(path);
+                            }
                         }
                         "open_ghub" => {
                             if let Some(exe) = startup::find_ghub_exe() {
                                 let _ = startup::shell_open(&exe);
                             } else {
-                                push_toast(&settings_wv, "Logitech G HUB not found");
+                                push_toast(&settings_wv, "No companion mouse software found");
                             }
                         }
                         "open_uri" => {
@@ -758,9 +1027,7 @@ fn main() {
                             }
                         }
                         "stop_twinkle_tray" => {
-                            let _ = startup::stop_twinkle_tray();
-                            push_toast(&settings_wv, "Closed Twinkle Tray");
-                            push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
+                            let _ = hw_tx.send(HwCommand::StopTwinkleTray);
                         }
                         "set_hotkey" => {
                             if let (Some(act), Some(combo)) = (
@@ -772,7 +1039,7 @@ fn main() {
                                 if let Some(h) = hk_ctrl.as_mut() {
                                     hk_errors = h.sync_from_map(&cfg.hotkeys);
                                 }
-                                push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
+                                push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
                             }
                         }
                         "reset_hotkeys" => {
@@ -782,7 +1049,7 @@ fn main() {
                                 hk_errors = h.sync_from_map(&cfg.hotkeys);
                             }
                             push_toast(&settings_wv, "Keybindings reset to defaults");
-                            push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
+                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
                         }
                         "update_config" => {
                             if let Some(patch) = v.get("patch").and_then(|p| p.as_object()) {
@@ -805,16 +1072,24 @@ fn main() {
                                     cfg.show_osd = o;
                                 }
                                 let _ = cfg.save();
-                                push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
+                                push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
                             }
                         }
                         "set_startup" => {
                             let en = v.get("enabled").and_then(|b| b.as_bool()).unwrap_or(false);
                             match startup::set_startup_enabled(en) {
-                                Ok(_) => push_toast(&settings_wv, if en { "Enabled startup with Windows" } else { "Disabled startup" }),
+                                Ok(_) => {
+                                    if let Ok(mut g) = hw_cache.lock() {
+                                        g.startup_enabled = en;
+                                    }
+                                    push_toast(
+                                        &settings_wv,
+                                        if en { "Enabled startup with Windows" } else { "Disabled startup" },
+                                    );
+                                }
                                 Err(e) => push_toast(&settings_wv, &e),
                             }
-                            push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
+                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
                         }
                         "open_config_folder" => {
                             if let Some(dir) = AppConfig::config_path().parent() {

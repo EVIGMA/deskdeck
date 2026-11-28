@@ -1,18 +1,44 @@
 (function () {
   const MODE = window.__DESKDECK_MODE__ || "flyout";
+  const ICONS = window.__DESKDECK_ICONS__ || {};
   let state = null;
   let recordingAction = null;
   let toastTimer = null;
 
   const HOTKEY_META = [
     { key: "toggle_flyout", title: "Toggle Quick Panel", desc: "Open or hide the taskbar flyout widget" },
-    { key: "brightness_up", title: "Brightness Up", desc: "Increase OLED display brightness by step" },
-    { key: "brightness_down", title: "Brightness Down", desc: "Decrease OLED display brightness by step" },
+    { key: "brightness_up", title: "Brightness Up", desc: "Increase display brightness by step" },
+    { key: "brightness_down", title: "Brightness Down", desc: "Decrease display brightness by step" },
     { key: "toggle_oled_dim", title: "Toggle OLED Extra Dim", desc: "Turn late-night black dimming overlay on or off" },
     { key: "toggle_mic_mute", title: "Toggle Microphone Mute", desc: "Mute or unmute active Windows microphone" },
-    { key: "cycle_dpi", title: "Cycle Mouse DPI", desc: "Step through your Logitech G Pro X2C DPI presets" },
-    { key: "open_ghub", title: "Open Logitech G HUB", desc: "Launch or focus Logitech G HUB" }
+    { key: "cycle_dpi", title: "Cycle Mouse DPI", desc: "Step through your DPI presets" },
+    { key: "open_ghub", title: "Open Mouse Companion App", desc: "Launch installed mouse companion software" }
   ];
+
+  function renderIconSvg(name) {
+    const g = ICONS[name];
+    if (!g || !g.d) return "";
+    const upm = g.upm || 960;
+    const asc = g.asc || 960;
+    return `<svg viewBox="0 0 ${upm} ${upm}" aria-hidden="true"><g transform="translate(0,${asc}) scale(1,-1)"><path d="${g.d}"/></g></svg>`;
+  }
+
+  function hydrateIcons(root = document) {
+    root.querySelectorAll("[data-ic]").forEach((el) => {
+      const k = el.getAttribute("data-ic");
+      if (el.dataset.icRendered !== k) {
+        el.innerHTML = renderIconSvg(k);
+        el.dataset.icRendered = k;
+      }
+    });
+  }
+
+  function setIcon(el, key) {
+    if (!el || el.dataset.icRendered === key) return;
+    el.setAttribute("data-ic", key);
+    el.innerHTML = renderIconSvg(key);
+    el.dataset.icRendered = key;
+  }
 
   function ipc(cmd, payload = {}) {
     if (window.ipc && typeof window.ipc.postMessage === "function") {
@@ -26,7 +52,7 @@
     el.textContent = msg;
     el.classList.add("show");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.remove("show"), 2000);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 1800);
   }
 
   function resolveTheme(pref) {
@@ -43,6 +69,8 @@
     if (cfg.accent && /^#[0-9A-Fa-f]{6}$/.test(cfg.accent)) {
       document.documentElement.style.setProperty("--accent", cfg.accent);
     }
+    const themeIc = document.getElementById("fly-theme-ic");
+    if (themeIc) setIcon(themeIc, resolved === "dark" ? "sun" : "moon");
   }
 
   function renderAll(newState) {
@@ -62,7 +90,7 @@
     const aud = state.audio;
     const mouse = state.mouse;
 
-    document.getElementById("fly-mon-name").textContent = mon ? `${mon.name}` : "Display";
+    document.getElementById("fly-mon-name").textContent = mon ? mon.name : "Display";
     const bright = mon ? mon.brightness : 50;
     document.getElementById("fly-bright-val").textContent = `${bright}%`;
     const bSlider = document.getElementById("fly-bright-slider");
@@ -79,43 +107,64 @@
     document.getElementById("fly-oled-dim-slider").value = cfg.oled_dim_level;
     document.getElementById("fly-oled-dim-val").textContent = `${cfg.oled_dim_level}%`;
 
-    // Audio & XM6
+    // Audio
     const xm6 = aud.xm6;
+    document.getElementById("fly-audio-title").textContent = xm6.detected ? xm6.device_name : "Audio";
     const badge = document.getElementById("fly-xm6-badge");
     badge.className = "badge " + (xm6.device_supports_le_audio ? "ok" : xm6.is_mic_safe_stereo ? "accent" : "warn");
-    badge.innerHTML = `<span class="dot"></span>${xm6.device_supports_le_audio ? "LE Audio" : xm6.hands_free_state === "disabled" ? "Stereo Only" : xm6.detected ? "Classic BT" : "Offline"}`;
+    badge.innerHTML = `<span class="dot"></span>${xm6.device_supports_le_audio ? "LE Audio" : xm6.hands_free_state === "disabled" ? "Stereo" : xm6.detected ? "Classic BT" : "Ready"}`;
 
     const vSlider = document.getElementById("fly-vol-slider");
     if (document.activeElement !== vSlider) vSlider.value = aud.master_volume;
     document.getElementById("fly-vol-val").textContent = aud.master_muted ? "Muted" : `${aud.master_volume}%`;
     document.getElementById("fly-vol-mute").style.color = aud.master_muted ? "var(--danger)" : "";
+    setIcon(document.getElementById("fly-vol-ic"), aud.master_muted ? "vol_off" : "vol_up");
 
     const outSel = document.getElementById("fly-output-select");
-    outSel.innerHTML = aud.outputs
-      .map((d) => `<option value="${escapeHtml(d.id)}" ${d.is_default ? "selected" : ""}>${escapeHtml(d.name)}</option>`)
-      .join("");
+    if (document.activeElement !== outSel) {
+      outSel.innerHTML = aud.outputs
+        .map((d) => `<option value="${escapeHtml(d.id)}" ${d.is_default ? "selected" : ""}>${escapeHtml(d.name)}</option>`)
+        .join("");
+    }
 
     const micBtn = document.getElementById("fly-mic-mute");
     micBtn.classList.toggle("muted", aud.mic_muted);
     micBtn.classList.toggle("live", !aud.mic_muted && aud.inputs.length > 0);
+    setIcon(document.getElementById("fly-mic-ic"), aud.mic_muted ? "mic_off" : "mic");
     document.getElementById("fly-mic-label").textContent = aud.mic_muted ? "Muted" : "Live";
 
-    // Mouse
-    document.getElementById("fly-mouse-name").textContent = mouse.name || "G PRO X2C";
+    // Mouse (Plug-and-Play)
+    document.getElementById("fly-mouse-name").textContent = mouse.name || "Mouse";
     const batEl = document.getElementById("fly-mouse-bat");
     if (mouse.connected && mouse.battery_pct !== null) {
       batEl.textContent = `${mouse.battery_pct}%${mouse.charging ? " ⚡" : ""}`;
       batEl.className = "badge " + (mouse.battery_pct > 25 ? "ok" : "warn");
+    } else if (mouse.connected) {
+      batEl.textContent = mouse.brand || "USB";
+      batEl.className = "badge accent";
     } else {
-      batEl.textContent = mouse.connected ? "Wired" : "Sleep";
+      batEl.textContent = "Offline";
       batEl.className = "badge";
     }
-    document.getElementById("fly-mouse-hz").textContent = mouse.polling_hz ? `${mouse.polling_hz} Hz` : "-- Hz";
 
-    const dpiHost = document.getElementById("fly-dpi-pills");
-    dpiHost.innerHTML = cfg.dpi_presets
-      .map((dpi) => `<button class="chip ${mouse.dpi_x === dpi ? "active" : ""}" data-dpi="${dpi}">${dpi}</button>`)
-      .join("");
+    const compBtn = document.getElementById("fly-open-companion");
+    const primaryApp = mouse.companion_apps && mouse.companion_apps[0];
+    if (primaryApp) {
+      compBtn.textContent = primaryApp.name.replace("Logitech ", "");
+      compBtn.dataset.path = primaryApp.path;
+      compBtn.classList.remove("hidden");
+    } else {
+      compBtn.classList.add("hidden");
+    }
+
+    const hidppRow = document.getElementById("fly-mouse-hidpp-row");
+    hidppRow.classList.toggle("hidden", !mouse.hidpp_supported);
+    if (mouse.hidpp_supported) {
+      document.getElementById("fly-mouse-hz").textContent = mouse.polling_hz ? `${mouse.polling_hz} Hz` : "-- Hz";
+      document.getElementById("fly-dpi-pills").innerHTML = cfg.dpi_presets
+        .map((dpi) => `<button class="chip ${mouse.dpi_x === dpi ? "active" : ""}" data-dpi="${dpi}">${dpi}</button>`)
+        .join("");
+    }
 
     document.getElementById("fly-shortcut-hint").textContent = cfg.hotkeys.toggle_flyout || "Unbound";
   }
@@ -127,7 +176,18 @@
     const xm6 = aud.xm6;
     const mouse = state.mouse;
 
-    // --- Audio & XM6 ---
+    // Titlebar live device summary
+    const parts = [];
+    if (state.monitors[0]) parts.push(state.monitors[0].name);
+    if (xm6.detected) parts.push(xm6.device_name);
+    if (mouse.connected) parts.push(mouse.name);
+    document.getElementById("titlebar-devices").textContent = parts.length ? parts.join(" · ") : "Plug & Play Hardware Hub";
+
+    // --- Audio ---
+    document.getElementById("set-bt-section-title").textContent = xm6.detected
+      ? `${xm6.device_name} · Bluetooth LE Audio`
+      : "Bluetooth LE Audio & Headset";
+
     const modeEl = document.getElementById("set-xm6-mode");
     modeEl.textContent = xm6.mode_label;
     modeEl.className = "badge " + (xm6.device_supports_le_audio ? "ok" : xm6.is_mic_safe_stereo ? "accent" : "warn");
@@ -158,14 +218,20 @@
       hfBtn.disabled = true;
     }
 
-    document.getElementById("set-output-select").innerHTML = aud.outputs
-      .map((d) => `<option value="${escapeHtml(d.id)}" ${d.is_default ? "selected" : ""}>${escapeHtml(d.name)}</option>`)
-      .join("");
-    document.getElementById("set-input-select").innerHTML = aud.inputs.length
-      ? aud.inputs
-          .map((d) => `<option value="${escapeHtml(d.id)}" ${d.is_default ? "selected" : ""}>${escapeHtml(d.name)}</option>`)
-          .join("")
-      : `<option value="">No active microphone</option>`;
+    const outSel = document.getElementById("set-output-select");
+    if (document.activeElement !== outSel) {
+      outSel.innerHTML = aud.outputs
+        .map((d) => `<option value="${escapeHtml(d.id)}" ${d.is_default ? "selected" : ""}>${escapeHtml(d.name)}</option>`)
+        .join("");
+    }
+    const inSel = document.getElementById("set-input-select");
+    if (document.activeElement !== inSel) {
+      inSel.innerHTML = aud.inputs.length
+        ? aud.inputs
+            .map((d) => `<option value="${escapeHtml(d.id)}" ${d.is_default ? "selected" : ""}>${escapeHtml(d.name)}</option>`)
+            .join("")
+        : `<option value="">No active microphone</option>`;
+    }
 
     const sv = document.getElementById("set-vol-slider");
     if (document.activeElement !== sv) sv.value = aud.master_volume;
@@ -177,7 +243,7 @@
     sm.classList.toggle("live", !aud.mic_muted && aud.inputs.length > 0);
     sm.textContent = aud.mic_muted ? "Muted" : "Live";
 
-    // --- Display & OLED ---
+    // --- Display ---
     const monBox = document.getElementById("set-monitors-list");
     if (!state.monitors.length) {
       monBox.innerHTML = `<div class="setting-row"><div class="setting-info"><div class="setting-title">No DDC/CI monitors detected</div></div></div>`;
@@ -220,57 +286,84 @@
     const ttDesc = document.getElementById("twinkle-desc");
     const ttBtn = document.getElementById("btn-stop-twinkle");
     if (state.twinkle_tray_running) {
-      ttDesc.textContent = "Currently running (~335 MB RAM). Close it to let DeskDeck handle brightness.";
+      ttDesc.textContent = "Currently running (~335 MB RAM). Close it so DeskDeck handles your brightness.";
       ttBtn.classList.remove("hidden");
     } else {
       ttDesc.textContent = "Not running — DeskDeck is handling your OLED brightness.";
       ttBtn.classList.add("hidden");
     }
 
-    // --- Mouse ---
-    document.getElementById("set-mouse-name").textContent = mouse.name || "Logitech G PRO X2C";
+    // --- Mouse (Universal Plug-and-Play) ---
+    document.getElementById("set-mouse-name").textContent = mouse.name || "No Mouse Detected";
     document.getElementById("set-mouse-meta").textContent = mouse.connected
-      ? `Connected · ${mouse.onboard_mode ? "Onboard Memory Mode" : "G HUB Software Mode"}`
-      : "Asleep or disconnected — move mouse and click Refresh";
+      ? mouse.hidpp_supported
+        ? `${mouse.brand} · Direct HID++ 2.0 · ${mouse.onboard_mode ? "Onboard Memory Mode" : "Software Mode"}`
+        : `${mouse.brand} · Standard Plug & Play HID Mouse`
+      : "Plug in any USB or wireless mouse — auto-detected live";
 
     const mb = document.getElementById("set-mouse-bat");
     if (mouse.connected && mouse.battery_pct !== null) {
       mb.textContent = `${mouse.battery_pct}%${mouse.charging ? " Charging" : ""}`;
       mb.className = "badge " + (mouse.battery_pct > 25 ? "ok" : "warn");
+    } else if (mouse.connected) {
+      mb.textContent = mouse.brand || "Connected";
+      mb.className = "badge accent";
     } else {
-      mb.textContent = mouse.connected ? "Connected" : "Offline";
+      mb.textContent = "Offline";
       mb.className = "badge";
     }
 
-    document.querySelectorAll("#set-mouse-profiles button").forEach((b) => {
-      b.classList.toggle("active", Number(b.dataset.slot) === mouse.active_profile);
-    });
-
-    document.getElementById("set-dpi-pills").innerHTML = cfg.dpi_presets
-      .map((dpi) => `<button class="chip ${mouse.dpi_x === dpi ? "active" : ""}" data-dpi="${dpi}">${dpi}</button>`)
-      .join("");
-
-    if (mouse.dpi_x && document.activeElement !== document.getElementById("inp-dpi-x")) {
-      document.getElementById("inp-dpi-x").value = mouse.dpi_x;
-    }
-    if (mouse.dpi_y && document.activeElement !== document.getElementById("inp-dpi-y")) {
-      document.getElementById("inp-dpi-y").value = mouse.dpi_y;
+    const miceList = document.getElementById("set-detected-mice-list");
+    if (mouse.detected_mice && mouse.detected_mice.length) {
+      miceList.classList.remove("hidden");
+      miceList.innerHTML = mouse.detected_mice
+        .map(
+          (m) =>
+            `<span class="badge ${m.hidpp_supported ? "accent" : ""}"><span class="dot"></span>${escapeHtml(m.name)} <span style="opacity:0.6">(${escapeHtml(m.brand)})</span></span>`
+        )
+        .join("");
+    } else {
+      miceList.classList.add("hidden");
     }
 
-    const rates = mouse.supported_polling_hz.length ? mouse.supported_polling_hz : [500, 1000, 2000, 4000, 8000];
-    document.getElementById("set-polling-group").innerHTML = rates
-      .filter((r) => r >= 250)
-      .map((hz) => `<button class="${mouse.polling_hz === hz ? "active" : ""}" data-hz="${hz}">${hz >= 1000 ? hz / 1000 + "K" : hz}</button>`)
-      .join("");
-
-    document.querySelectorAll("#set-lod-group button").forEach((b) => {
-      b.classList.toggle("active", Number(b.dataset.lod) === mouse.lod);
-    });
+    document.getElementById("mouse-hidpp-section").classList.toggle("hidden", !mouse.hidpp_supported);
+    if (mouse.hidpp_supported) {
+      document.querySelectorAll("#set-mouse-profiles button").forEach((b) => {
+        b.classList.toggle("active", Number(b.dataset.slot) === mouse.active_profile);
+      });
+      document.getElementById("set-dpi-pills").innerHTML = cfg.dpi_presets
+        .map((dpi) => `<button class="chip ${mouse.dpi_x === dpi ? "active" : ""}" data-dpi="${dpi}">${dpi}</button>`)
+        .join("");
+      if (mouse.dpi_x && document.activeElement !== document.getElementById("inp-dpi-x")) {
+        document.getElementById("inp-dpi-x").value = mouse.dpi_x;
+      }
+      if (mouse.dpi_y && document.activeElement !== document.getElementById("inp-dpi-y")) {
+        document.getElementById("inp-dpi-y").value = mouse.dpi_y;
+      }
+      const rates = mouse.supported_polling_hz.length ? mouse.supported_polling_hz : [500, 1000, 2000, 4000, 8000];
+      document.getElementById("set-polling-group").innerHTML = rates
+        .filter((r) => r >= 250)
+        .map((hz) => `<button class="${mouse.polling_hz === hz ? "active" : ""}" data-hz="${hz}">${hz >= 1000 ? hz / 1000 + "K" : hz}</button>`)
+        .join("");
+      document.querySelectorAll("#set-lod-group button").forEach((b) => {
+        b.classList.toggle("active", Number(b.dataset.lod) === mouse.lod);
+      });
+    }
 
     const ps = document.getElementById("set-ptr-speed");
     if (document.activeElement !== ps) ps.value = mouse.pointer_speed;
     document.getElementById("set-ptr-val").textContent = mouse.pointer_speed;
     document.getElementById("set-ptr-accel").classList.toggle("on", mouse.enhance_pointer_precision);
+
+    const compBtns = document.getElementById("set-companion-btns");
+    if (mouse.companion_apps && mouse.companion_apps.length) {
+      document.getElementById("row-companion-apps").classList.remove("hidden");
+      compBtns.innerHTML = mouse.companion_apps
+        .map((a) => `<button class="btn sm primary" data-launch-app="${escapeHtml(a.path)}">${escapeHtml(a.name)}</button>`)
+        .join("");
+    } else {
+      document.getElementById("row-companion-apps").classList.add("hidden");
+    }
 
     // --- Keybindings ---
     const hkList = document.getElementById("set-hotkeys-list");
@@ -289,7 +382,7 @@
             <button class="hotkey-pill ${isRec ? "recording" : ""} ${!val && !isRec ? "empty" : ""}" data-hk-action="${item.key}">
               ${isRec ? "Press shortcut..." : val || "Click to set"}
             </button>
-            ${val ? `<button class="icon-btn" data-hk-clear="${item.key}" title="Clear">×</button>` : ""}
+            ${val ? `<button class="icon-btn" data-hk-clear="${item.key}" title="Clear" style="width:28px;height:28px;">×</button>` : ""}
           </div>
         </div>`;
     }).join("");
@@ -317,8 +410,10 @@
     return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
 
-  // ===================== EVENT WIRING =====================
+  // ===================== OPTIMISTIC INSTANT EVENT WIRING =====================
   function bindEvents() {
+    hydrateIcons(document);
+
     if (MODE === "flyout") {
       document.getElementById("flyout-root").classList.remove("hidden");
 
@@ -326,7 +421,9 @@
       document.getElementById("btn-flyout-settings").onclick = () => ipc("open_settings");
       document.getElementById("btn-flyout-theme").onclick = () => {
         const cur = resolveTheme(state?.config?.theme || "dark");
-        ipc("update_config", { patch: { theme: cur === "dark" ? "light" : "dark" } });
+        const next = cur === "dark" ? "light" : "dark";
+        if (state) { state.config.theme = next; applyTheme(state.config); }
+        ipc("update_config", { patch: { theme: next } });
       };
 
       const bSlider = document.getElementById("fly-bright-slider");
@@ -350,11 +447,15 @@
         const v = Number(btn.dataset.bright);
         bSlider.value = v;
         document.getElementById("fly-bright-val").textContent = `${v}%`;
+        document.querySelectorAll("#fly-bright-presets .chip").forEach((c) => c.classList.toggle("active", c === btn));
         ipc("set_brightness", { monitor_id: "all", value: v });
       };
 
       document.getElementById("fly-oled-dim-btn").onclick = () => {
-        ipc("set_oled_dim", { enabled: !state.config.oled_dim_enabled, level: state.config.oled_dim_level });
+        const next = !state.config.oled_dim_enabled;
+        state.config.oled_dim_enabled = next;
+        renderFlyout();
+        ipc("set_oled_dim", { enabled: next, level: state.config.oled_dim_level });
       };
       document.getElementById("fly-oled-dim-slider").oninput = (e) => {
         const lvl = Number(e.target.value);
@@ -368,9 +469,14 @@
         ipc("set_volume", { is_input: false, value: v });
       };
       document.getElementById("fly-vol-mute").onclick = () => {
-        ipc("set_mute", { is_input: false, muted: !state.audio.master_muted });
+        const next = !state.audio.master_muted;
+        state.audio.master_muted = next;
+        renderFlyout();
+        ipc("set_mute", { is_input: false, muted: next });
       };
       document.getElementById("fly-mic-mute").onclick = () => {
+        state.audio.mic_muted = !state.audio.mic_muted;
+        renderFlyout();
         ipc("toggle_mic_mute");
       };
       document.getElementById("fly-output-select").onchange = (e) => {
@@ -380,29 +486,30 @@
       document.getElementById("fly-dpi-pills").onclick = (e) => {
         const btn = e.target.closest("[data-dpi]");
         if (!btn) return;
-        ipc("set_dpi", { dpi_x: Number(btn.dataset.dpi), dpi_y: Number(btn.dataset.dpi) });
+        const d = Number(btn.dataset.dpi);
+        state.mouse.dpi_x = d;
+        renderFlyout();
+        ipc("set_dpi", { dpi_x: d, dpi_y: d });
       };
-      document.getElementById("fly-open-ghub").onclick = () => ipc("open_ghub");
+      document.getElementById("fly-open-companion").onclick = (e) => {
+        const p = e.currentTarget.dataset.path;
+        if (p) ipc("open_app", { path: p });
+      };
 
-      // Esc hides flyout cleanly
       window.addEventListener("keydown", (e) => {
         if (e.key === "Escape") ipc("hide_flyout");
       });
     } else {
       document.getElementById("settings-root").classList.remove("hidden");
 
-      // Custom Antigravity-style frameless titlebar drag & window controls
       const dragBar = document.getElementById("titlebar-drag");
-      dragBar.addEventListener("mousedown", (e) => {
-        if (e.button === 0) ipc("drag_settings");
-      });
+      dragBar.addEventListener("mousedown", (e) => { if (e.button === 0) ipc("drag_settings"); });
       dragBar.addEventListener("dblclick", () => ipc("toggle_max_settings"));
       document.getElementById("btn-win-flyout").onclick = () => ipc("switch_to_flyout");
       document.getElementById("btn-win-min").onclick = () => ipc("hide_settings");
       document.getElementById("btn-win-max").onclick = () => ipc("toggle_max_settings");
       document.getElementById("btn-win-close").onclick = () => ipc("hide_settings");
 
-      // Sidebar navigation
       document.querySelectorAll(".nav-item").forEach((btn) => {
         btn.onclick = () => {
           document.querySelectorAll(".nav-item").forEach((n) => n.classList.remove("active"));
@@ -413,11 +520,11 @@
       });
 
       document.getElementById("btn-settings-refresh").onclick = () => {
+        showToast("Scanning devices...");
         ipc("refresh");
-        showToast("Hardware refreshed");
       };
 
-      // Audio & XM6
+      // Audio
       document.getElementById("btn-toggle-hf").onclick = () => {
         const enable = state?.audio?.xm6?.hands_free_state === "disabled";
         ipc("toggle_hands_free", { enable });
@@ -431,9 +538,13 @@
         document.getElementById("set-vol-val").textContent = `${v}%`;
         ipc("set_volume", { is_input: false, value: v });
       };
-      document.getElementById("set-mic-mute").onclick = () => ipc("toggle_mic_mute");
+      document.getElementById("set-mic-mute").onclick = () => {
+        state.audio.mic_muted = !state.audio.mic_muted;
+        renderSettings();
+        ipc("toggle_mic_mute");
+      };
 
-      // Display & OLED
+      // Display
       document.getElementById("set-monitors-list").addEventListener("input", (e) => {
         const t = e.target;
         if (t.classList.contains("mon-bright")) {
@@ -447,7 +558,10 @@
         }
       });
       document.getElementById("set-oled-toggle").onclick = () => {
-        ipc("set_oled_dim", { enabled: !state.config.oled_dim_enabled, level: state.config.oled_dim_level });
+        const next = !state.config.oled_dim_enabled;
+        state.config.oled_dim_enabled = next;
+        renderSettings();
+        ipc("set_oled_dim", { enabled: next, level: state.config.oled_dim_level });
       };
       document.getElementById("set-oled-slider").oninput = (e) => {
         const lvl = Number(e.target.value);
@@ -457,21 +571,29 @@
       document.getElementById("set-bright-step").onclick = (e) => {
         const btn = e.target.closest("[data-step]");
         if (!btn) return;
-        ipc("update_config", { patch: { brightness_step: Number(btn.dataset.step) } });
+        const step = Number(btn.dataset.step);
+        state.config.brightness_step = step;
+        renderSettings();
+        ipc("update_config", { patch: { brightness_step: step } });
       };
       document.getElementById("btn-stop-twinkle").onclick = () => ipc("stop_twinkle_tray");
 
       // Mouse
-      document.getElementById("btn-set-open-ghub").onclick = () => ipc("open_ghub");
       document.getElementById("set-mouse-profiles").onclick = (e) => {
         const btn = e.target.closest("[data-slot]");
         if (!btn) return;
-        ipc("set_mouse_profile", { slot: Number(btn.dataset.slot) });
+        const slot = Number(btn.dataset.slot);
+        state.mouse.active_profile = slot;
+        renderSettings();
+        ipc("set_mouse_profile", { slot });
       };
       document.getElementById("set-dpi-pills").onclick = (e) => {
         const btn = e.target.closest("[data-dpi]");
         if (!btn) return;
         const d = Number(btn.dataset.dpi);
+        state.mouse.dpi_x = d;
+        state.mouse.dpi_y = d;
+        renderSettings();
         ipc("set_dpi", { dpi_x: d, dpi_y: d });
       };
       document.getElementById("btn-apply-dpi").onclick = () => {
@@ -482,14 +604,20 @@
       document.getElementById("set-polling-group").onclick = (e) => {
         const btn = e.target.closest("[data-hz]");
         if (!btn) return;
-        ipc("set_polling_rate", { hz: Number(btn.dataset.hz) });
+        const hz = Number(btn.dataset.hz);
+        state.mouse.polling_hz = hz;
+        renderSettings();
+        ipc("set_polling_rate", { hz });
       };
       document.getElementById("set-lod-group").onclick = (e) => {
         const btn = e.target.closest("[data-lod]");
         if (!btn) return;
+        const lod = Number(btn.dataset.lod);
+        state.mouse.lod = lod;
+        renderSettings();
         const x = state?.mouse?.dpi_x || 800;
         const y = state?.mouse?.dpi_y || x;
-        ipc("set_dpi", { dpi_x: x, dpi_y: y, lod: Number(btn.dataset.lod) });
+        ipc("set_dpi", { dpi_x: x, dpi_y: y, lod });
       };
       document.getElementById("set-ptr-speed").oninput = (e) => {
         const v = Number(e.target.value);
@@ -497,10 +625,17 @@
         ipc("set_pointer_speed", { speed: v });
       };
       document.getElementById("set-ptr-accel").onclick = () => {
-        ipc("set_pointer_accel", { enabled: !state.mouse.enhance_pointer_precision });
+        const next = !state.mouse.enhance_pointer_precision;
+        state.mouse.enhance_pointer_precision = next;
+        renderSettings();
+        ipc("set_pointer_accel", { enabled: next });
+      };
+      document.getElementById("set-companion-btns").onclick = (e) => {
+        const btn = e.target.closest("[data-launch-app]");
+        if (btn) ipc("open_app", { path: btn.dataset.launchApp });
       };
 
-      // Keybindings Recorder
+      // Keybindings
       document.getElementById("set-hotkeys-list").onclick = (e) => {
         const clearBtn = e.target.closest("[data-hk-clear]");
         if (clearBtn) {
@@ -538,35 +673,52 @@
 
       document.getElementById("btn-reset-hotkeys").onclick = () => ipc("reset_hotkeys");
 
-      // Appearance
+      // Appearance (instant optimistic theme/contrast/accent!)
       document.getElementById("set-theme-seg").onclick = (e) => {
         const btn = e.target.closest("[data-theme-val]");
         if (!btn) return;
+        state.config.theme = btn.dataset.themeVal;
+        applyTheme(state.config);
+        renderSettings();
         ipc("update_config", { patch: { theme: btn.dataset.themeVal } });
       };
       document.getElementById("set-contrast-seg").onclick = (e) => {
         const btn = e.target.closest("[data-contrast-val]");
         if (!btn) return;
+        state.config.contrast = btn.dataset.contrastVal;
+        applyTheme(state.config);
+        renderSettings();
         ipc("update_config", { patch: { contrast: btn.dataset.contrastVal } });
       };
       document.getElementById("set-accent-swatches").onclick = (e) => {
         const btn = e.target.closest("[data-color]");
         if (!btn) return;
+        state.config.accent = btn.dataset.color;
+        applyTheme(state.config);
+        renderSettings();
         ipc("update_config", { patch: { accent: btn.dataset.color } });
       };
       document.getElementById("inp-accent-hex").onchange = (e) => {
         const v = e.target.value.trim();
         if (/^#[0-9A-Fa-f]{6}$/.test(v)) {
+          state.config.accent = v.toUpperCase();
+          applyTheme(state.config);
           ipc("update_config", { patch: { accent: v.toUpperCase() } });
         }
       };
 
       // General
       document.getElementById("set-startup-toggle").onclick = () => {
-        ipc("set_startup", { enabled: !state.startup_enabled });
+        const next = !state.startup_enabled;
+        state.startup_enabled = next;
+        renderSettings();
+        ipc("set_startup", { enabled: next });
       };
       document.getElementById("set-osd-toggle").onclick = () => {
-        ipc("update_config", { patch: { show_osd: !state.config.show_osd } });
+        const next = !state.config.show_osd;
+        state.config.show_osd = next;
+        renderSettings();
+        ipc("update_config", { patch: { show_osd: next } });
       };
       document.getElementById("btn-open-config").onclick = () => ipc("open_config_folder");
       document.getElementById("btn-quit-app").onclick = () => ipc("quit");

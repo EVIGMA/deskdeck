@@ -1,4 +1,6 @@
+use crate::startup::CompanionApp;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use windows::core::PCWSTR;
@@ -8,8 +10,9 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W,
 };
 use windows::Win32::Devices::HumanInterfaceDevice::{
-    HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetHidGuid, HidD_GetPreparsedData,
-    HidP_GetCaps, HIDD_ATTRIBUTES, HIDP_CAPS, PHIDP_PREPARSED_DATA,
+    HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetHidGuid, HidD_GetManufacturerString,
+    HidD_GetPreparsedData, HidD_GetProductString, HidP_GetCaps, HIDD_ATTRIBUTES, HIDP_CAPS,
+    PHIDP_PREPARSED_DATA,
 };
 use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows::Win32::Storage::FileSystem::{
@@ -20,7 +23,7 @@ use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::{
     SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_GETMOUSE, SPI_GETMOUSESPEED,
-    SPI_SETMOUSE, SPI_SETMOUSESPEED,
+    SPI_SETMOUSE, SPI_SETMOUSESPEED, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
 const LOGITECH_VID: u16 = 0x046D;
@@ -30,9 +33,23 @@ const SW_ID: u8 = 0x0A;
 const REPORT_RATES_HZ: [u16; 7] = [125, 250, 500, 1000, 2000, 4000, 8000];
 
 #[derive(Debug, Clone, Serialize)]
+pub struct DetectedMouse {
+    pub id: String,
+    pub name: String,
+    pub brand: String,
+    pub vid: String,
+    pub pid: String,
+    pub hidpp_supported: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct MouseState {
     pub connected: bool,
     pub name: String,
+    pub brand: String,
+    pub hidpp_supported: bool,
+    pub detected_mice: Vec<DetectedMouse>,
+    pub companion_apps: Vec<CompanionApp>,
     pub battery_pct: Option<u8>,
     pub charging: bool,
     pub dpi_x: Option<u16>,
@@ -45,6 +62,196 @@ pub struct MouseState {
     pub pointer_speed: u32, // 1..20
     pub enhance_pointer_precision: bool,
     pub ghub_installed: bool,
+}
+
+fn brand_from_vid(vid: u16, fallback_mfg: &str) -> String {
+    match vid {
+        0x046D => "Logitech".into(),
+        0x1532 => "Razer".into(),
+        0x1038 => "SteelSeries".into(),
+        0x1B1C => "Corsair".into(),
+        0x3710 => "Pulsar".into(),
+        0x3554 => "WLMouse / Compx".into(),
+        0x3367 => "Endgame Gear".into(),
+        0x361D => "Finalmouse".into(),
+        0x1EA7 | 0x3057 => "ZOWIE".into(),
+        0x0951 | 0x03F0 => "HyperX".into(),
+        0x0B05 => "ASUS ROG".into(),
+        0x3434 => "Keychron".into(),
+        0x258A | 0x320F => "Glorious / Lamzu".into(),
+        0x045E => "Microsoft".into(),
+        0x05AC => "Apple".into(),
+        _ => {
+            if !fallback_mfg.is_empty() {
+                fallback_mfg.to_string()
+            } else {
+                format!("USB {:04X}", vid)
+            }
+        }
+    }
+}
+
+fn read_hid_string(handle: HANDLE, is_product: bool) -> String {
+    let mut buf = [0u16; 128];
+    let ok = unsafe {
+        if is_product {
+            HidD_GetProductString(handle, buf.as_mut_ptr() as *mut _, (buf.len() * 2) as u32)
+        } else {
+            HidD_GetManufacturerString(handle, buf.as_mut_ptr() as *mut _, (buf.len() * 2) as u32)
+        }
+    };
+    if ok.as_bool() {
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(&buf[..end]).trim().to_string()
+    } else {
+        String::new()
+    }
+}
+
+struct HidScanResult {
+    mice: Vec<DetectedMouse>,
+    logitech_hidpp_paths: Vec<String>,
+}
+
+fn scan_all_hid_mice() -> HidScanResult {
+    let mut mice = Vec::new();
+    let mut logitech_hidpp_paths = Vec::new();
+    let mut seen_vp: HashSet<(u16, u16)> = HashSet::new();
+
+    unsafe {
+        let hid_guid = HidD_GetHidGuid();
+        let Ok(dev_info) = SetupDiGetClassDevsW(
+            Some(&hid_guid),
+            PCWSTR::null(),
+            None,
+            DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
+        ) else {
+            return HidScanResult {
+                mice,
+                logitech_hidpp_paths,
+            };
+        };
+
+        let mut idx = 0u32;
+        loop {
+            let mut iface_data = SP_DEVICE_INTERFACE_DATA {
+                cbSize: std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
+                ..Default::default()
+            };
+            if SetupDiEnumDeviceInterfaces(dev_info, None, &hid_guid, idx, &mut iface_data).is_err()
+            {
+                break;
+            }
+            idx += 1;
+
+            let mut req_size = 0u32;
+            let _ = SetupDiGetDeviceInterfaceDetailW(
+                dev_info,
+                &iface_data,
+                None,
+                0,
+                Some(&mut req_size),
+                None,
+            );
+            if req_size == 0 {
+                continue;
+            }
+
+            let mut buf = vec![0u8; req_size as usize];
+            let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
+            (*detail).cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
+
+            if SetupDiGetDeviceInterfaceDetailW(
+                dev_info,
+                &iface_data,
+                Some(detail),
+                req_size,
+                None,
+                None,
+            )
+            .is_err()
+            {
+                continue;
+            }
+
+            let path_ptr = &(*detail).DevicePath as *const u16;
+            let mut len = 0usize;
+            while *path_ptr.add(len) != 0 {
+                len += 1;
+            }
+            let path_slice = std::slice::from_raw_parts(path_ptr, len);
+            let path = String::from_utf16_lossy(path_slice);
+            let wide: Vec<u16> = path_slice.iter().copied().chain(std::iter::once(0)).collect();
+
+            if let Ok(h) = CreateFileW(
+                PCWSTR(wide.as_ptr()),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            ) {
+                if h != INVALID_HANDLE_VALUE {
+                    let mut attrs = HIDD_ATTRIBUTES {
+                        Size: std::mem::size_of::<HIDD_ATTRIBUTES>() as u32,
+                        ..Default::default()
+                    };
+                    if HidD_GetAttributes(h, &mut attrs).as_bool() {
+                        let mut preparsed = PHIDP_PREPARSED_DATA::default();
+                        if HidD_GetPreparsedData(h, &mut preparsed).as_bool() {
+                            let mut caps = HIDP_CAPS::default();
+                            if HidP_GetCaps(preparsed, &mut caps).is_ok() {
+                                // Logitech HID++ 2.0 long report channel
+                                if attrs.VendorID == LOGITECH_VID
+                                    && caps.UsagePage == 0xFF00
+                                    && caps.Usage == 0x0002
+                                {
+                                    logitech_hidpp_paths.push(path.clone());
+                                }
+                                // Standard HID Mouse (UsagePage 0x01 Generic Desktop, Usage 0x02 Mouse)
+                                if caps.UsagePage == 0x01 && caps.Usage == 0x02 {
+                                    // Filter out virtual/software synthetic mice (VID 0x0000 or virtual bus)
+                                    if attrs.VendorID != 0
+                                        && !path.to_lowercase().contains("lghubdevice")
+                                        && seen_vp.insert((attrs.VendorID, attrs.ProductID))
+                                    {
+                                        let mfg = read_hid_string(h, false);
+                                        let prod = read_hid_string(h, true);
+                                        let brand = brand_from_vid(attrs.VendorID, &mfg);
+                                        let name = if !prod.is_empty() {
+                                            prod
+                                        } else {
+                                            format!("{} Mouse", brand)
+                                        };
+                                        mice.push(DetectedMouse {
+                                            id: format!(
+                                                "{:04X}:{:04X}",
+                                                attrs.VendorID, attrs.ProductID
+                                            ),
+                                            name,
+                                            brand,
+                                            vid: format!("{:04X}", attrs.VendorID),
+                                            pid: format!("{:04X}", attrs.ProductID),
+                                            hidpp_supported: attrs.VendorID == LOGITECH_VID,
+                                        });
+                                    }
+                                }
+                            }
+                            let _ = HidD_FreePreparsedData(preparsed);
+                        }
+                    }
+                    let _ = CloseHandle(h);
+                }
+            }
+        }
+        let _ = SetupDiDestroyDeviceInfoList(dev_info);
+    }
+
+    HidScanResult {
+        mice,
+        logitech_hidpp_paths,
+    }
 }
 
 struct HidppConn {
@@ -61,10 +268,9 @@ impl Drop for HidppConn {
 }
 
 impl HidppConn {
-    fn open_logitech() -> Option<Self> {
-        let paths = enumerate_logitech_hidpp_paths();
+    fn open_from_paths(paths: &[String]) -> Option<Self> {
         for path in paths {
-            let wide: Vec<u16> = OsStr::new(&path)
+            let wide: Vec<u16> = OsStr::new(path)
                 .encode_wide()
                 .chain(std::iter::once(0))
                 .collect();
@@ -90,7 +296,6 @@ impl HidppConn {
                         return Some(conn);
                     }
                 }
-                // Don't drop handle on first failed dev_idx
                 std::mem::forget(conn);
             }
             unsafe {
@@ -98,6 +303,11 @@ impl HidppConn {
             }
         }
         None
+    }
+
+    fn open_logitech() -> Option<Self> {
+        let scan = scan_all_hid_mice();
+        Self::open_from_paths(&scan.logitech_hidpp_paths)
     }
 
     fn request(&self, feat_idx: u8, func_id: u8, params: &[u8]) -> Option<[u8; 20]> {
@@ -112,16 +322,15 @@ impl HidppConn {
             }
         }
 
-        if !self.write_report(&buf, 250) {
+        if !self.write_report(&buf, 160) {
             return None;
         }
 
-        for _ in 0..12 {
-            let Some(resp) = self.read_report(220) else {
+        for _ in 0..10 {
+            let Some(resp) = self.read_report(140) else {
                 return None;
             };
             if resp[1] == self.dev_idx {
-                // Error response
                 if resp[2] == 0x8F && resp[3] == feat_idx {
                     return None;
                 }
@@ -193,7 +402,8 @@ impl HidppConn {
     }
 
     fn get_feature_idx(&self, feature_id: u16) -> Option<u8> {
-        let resp = self.request(0x00, 0x00, &[(feature_id >> 8) as u8, (feature_id & 0xFF) as u8])?;
+        let resp =
+            self.request(0x00, 0x00, &[(feature_id >> 8) as u8, (feature_id & 0xFF) as u8])?;
         if resp[4] == 0 {
             None
         } else {
@@ -221,204 +431,136 @@ impl HidppConn {
     }
 }
 
-fn enumerate_logitech_hidpp_paths() -> Vec<String> {
-    let mut paths = Vec::new();
-    unsafe {
-        let hid_guid = HidD_GetHidGuid();
-        let Ok(dev_info) = SetupDiGetClassDevsW(
-            Some(&hid_guid),
-            PCWSTR::null(),
-            None,
-            DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
-        ) else {
-            return paths;
-        };
-
-        let mut idx = 0u32;
-        loop {
-            let mut iface_data = SP_DEVICE_INTERFACE_DATA {
-                cbSize: std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
-                ..Default::default()
-            };
-            if SetupDiEnumDeviceInterfaces(dev_info, None, &hid_guid, idx, &mut iface_data).is_err() {
-                break;
-            }
-            idx += 1;
-
-            let mut req_size = 0u32;
-            let _ = SetupDiGetDeviceInterfaceDetailW(
-                dev_info,
-                &iface_data,
-                None,
-                0,
-                Some(&mut req_size),
-                None,
-            );
-            if req_size == 0 {
-                continue;
-            }
-
-            let mut buf = vec![0u8; req_size as usize];
-            let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
-            (*detail).cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
-
-            if SetupDiGetDeviceInterfaceDetailW(
-                dev_info,
-                &iface_data,
-                Some(detail),
-                req_size,
-                None,
-                None,
-            )
-            .is_err()
-            {
-                continue;
-            }
-
-            let path_ptr = &(*detail).DevicePath as *const u16;
-            let mut len = 0usize;
-            while *path_ptr.add(len) != 0 {
-                len += 1;
-            }
-            let path_slice = std::slice::from_raw_parts(path_ptr, len);
-            let path = String::from_utf16_lossy(path_slice);
-            let lower = path.to_lowercase();
-            if !lower.contains("vid_046d") {
-                continue;
-            }
-
-            // Open with query access to verify UsagePage=0xFF00 & Usage=0x0002 (long HID++ 2.0)
-            let wide: Vec<u16> = path_slice.iter().copied().chain(std::iter::once(0)).collect();
-            if let Ok(h) = CreateFileW(
-                PCWSTR(wide.as_ptr()),
-                0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                None,
-                OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
-                None,
-            ) {
-                if h != INVALID_HANDLE_VALUE {
-                    let mut attrs = HIDD_ATTRIBUTES {
-                        Size: std::mem::size_of::<HIDD_ATTRIBUTES>() as u32,
-                        ..Default::default()
-                    };
-                    if HidD_GetAttributes(h, &mut attrs).as_bool() && attrs.VendorID == LOGITECH_VID {
-                        let mut preparsed = PHIDP_PREPARSED_DATA::default();
-                        if HidD_GetPreparsedData(h, &mut preparsed).as_bool() {
-                            let mut caps = HIDP_CAPS::default();
-                            if HidP_GetCaps(preparsed, &mut caps).is_ok()
-                                && caps.UsagePage == 0xFF00
-                                && caps.Usage == 0x0002
-                            {
-                                paths.push(path);
-                            }
-                            let _ = HidD_FreePreparsedData(preparsed);
-                        }
-                    }
-                    let _ = CloseHandle(h);
-                }
-            }
-        }
-        let _ = SetupDiDestroyDeviceInfoList(dev_info);
-    }
-    paths
-}
-
 pub fn get_mouse_state() -> MouseState {
     let (pointer_speed, enhance_ptr) = get_windows_mouse_settings();
-    let ghub_installed = crate::startup::find_ghub_exe().is_some();
+    let companion_apps = crate::startup::find_companion_apps();
+    let ghub_installed = companion_apps.iter().any(|a| a.brand == "Logitech");
 
-    let Some(conn) = HidppConn::open_logitech() else {
+    let mut scan = scan_all_hid_mice();
+    let hidpp = HidppConn::open_from_paths(&scan.logitech_hidpp_paths);
+
+    if let Some(conn) = hidpp {
+        let live_name = conn.get_name().unwrap_or_else(|| "Logitech G Mouse".into());
+        // Replace generic "USB Receiver" name with live HID++ device name
+        for m in &mut scan.mice {
+            if m.hidpp_supported {
+                m.name = live_name.clone();
+            }
+        }
+
+        let (battery_pct, charging) = conn
+            .get_feature_idx(0x1004)
+            .and_then(|idx| conn.request(idx, 0x01, &[]))
+            .map(|r| (Some(r[4]), r[6] == 1 || r[6] == 2 || r[6] == 4))
+            .unwrap_or((None, false));
+
+        let (dpi_x, dpi_y, lod) = if let Some(idx) = conn.get_feature_idx(0x2202) {
+            if let Some(r) = conn.request(idx, 0x05, &[0]) {
+                let x = ((r[5] as u16) << 8) | (r[6] as u16);
+                let y = ((r[7] as u16) << 8) | (r[8] as u16);
+                (Some(x), Some(y), Some(r[13]))
+            } else {
+                (None, None, None)
+            }
+        } else if let Some(idx) = conn.get_feature_idx(0x2201) {
+            if let Some(r) = conn.request(idx, 0x02, &[0]) {
+                let x = ((r[5] as u16) << 8) | (r[6] as u16);
+                (Some(x), Some(x), None)
+            } else {
+                (None, None, None)
+            }
+        } else {
+            (None, None, None)
+        };
+
+        let (polling_hz, supported_polling_hz) = if let Some(idx) = conn.get_feature_idx(0x8061) {
+            let mut supported = Vec::new();
+            if let Some(lr) = conn.request(idx, 0x01, &[]) {
+                let mask = ((lr[4] as u16) << 8) | (lr[5] as u16);
+                for (bit, &hz) in REPORT_RATES_HZ.iter().enumerate() {
+                    if (mask & (1 << bit)) != 0 {
+                        supported.push(hz);
+                    }
+                }
+            }
+            let cur = conn
+                .request(idx, 0x02, &[])
+                .and_then(|r| REPORT_RATES_HZ.get(r[4] as usize).copied());
+            (cur, supported)
+        } else {
+            (None, vec![])
+        };
+
+        let (onboard_mode, active_profile) = if let Some(idx) = conn.get_feature_idx(0x8100) {
+            let mode = conn.request(idx, 0x02, &[]).map(|r| r[4] == 1);
+            let prof = conn.request(idx, 0x04, &[]).map(|r| r[5]);
+            (mode, prof)
+        } else {
+            (None, None)
+        };
+
         return MouseState {
-            connected: false,
-            name: "Logitech G PRO X2C".into(),
+            connected: true,
+            name: live_name,
+            brand: "Logitech".into(),
+            hidpp_supported: true,
+            detected_mice: scan.mice,
+            companion_apps,
+            battery_pct,
+            charging,
+            dpi_x,
+            dpi_y,
+            lod,
+            polling_hz,
+            supported_polling_hz,
+            onboard_mode,
+            active_profile,
+            pointer_speed,
+            enhance_pointer_precision: enhance_ptr,
+            ghub_installed,
+        };
+    }
+
+    // Plug-and-play fallback: any non-Logitech (or sleeping) detected USB/wireless mouse
+    if let Some(first) = scan.mice.first().cloned() {
+        return MouseState {
+            connected: true,
+            name: first.name,
+            brand: first.brand,
+            hidpp_supported: first.hidpp_supported,
+            detected_mice: scan.mice,
+            companion_apps,
             battery_pct: None,
             charging: false,
             dpi_x: None,
             dpi_y: None,
             lod: None,
             polling_hz: None,
-            supported_polling_hz: vec![125, 250, 500, 1000, 2000, 4000, 8000],
+            supported_polling_hz: vec![],
             onboard_mode: None,
             active_profile: None,
             pointer_speed,
             enhance_pointer_precision: enhance_ptr,
             ghub_installed,
         };
-    };
-
-    let name = conn
-        .get_name()
-        .unwrap_or_else(|| "PRO X SUPERLIGHT 2c".into());
-
-    // Battery (0x1004 UnifiedBattery)
-    let (battery_pct, charging) = conn
-        .get_feature_idx(0x1004)
-        .and_then(|idx| conn.request(idx, 0x01, &[]))
-        .map(|r| (Some(r[4]), r[6] == 1 || r[6] == 2 || r[6] == 4))
-        .unwrap_or((None, false));
-
-    // DPI & LOD (0x2202 ExtendedAdjustableDPI -> fallback 0x2201)
-    let (dpi_x, dpi_y, lod) = if let Some(idx) = conn.get_feature_idx(0x2202) {
-        if let Some(r) = conn.request(idx, 0x05, &[0]) {
-            let x = ((r[5] as u16) << 8) | (r[6] as u16);
-            let y = ((r[7] as u16) << 8) | (r[8] as u16);
-            (Some(x), Some(y), Some(r[13]))
-        } else {
-            (None, None, None)
-        }
-    } else if let Some(idx) = conn.get_feature_idx(0x2201) {
-        if let Some(r) = conn.request(idx, 0x02, &[0]) {
-            let x = ((r[5] as u16) << 8) | (r[6] as u16);
-            (Some(x), Some(x), None)
-        } else {
-            (None, None, None)
-        }
-    } else {
-        (None, None, None)
-    };
-
-    // Report Rate (0x8061 ExtendedReportRate)
-    let (polling_hz, supported_polling_hz) = if let Some(idx) = conn.get_feature_idx(0x8061) {
-        let mut supported = Vec::new();
-        if let Some(lr) = conn.request(idx, 0x01, &[]) {
-            let mask = ((lr[4] as u16) << 8) | (lr[5] as u16);
-            for (bit, &hz) in REPORT_RATES_HZ.iter().enumerate() {
-                if (mask & (1 << bit)) != 0 {
-                    supported.push(hz);
-                }
-            }
-        }
-        let cur = conn
-            .request(idx, 0x02, &[])
-            .and_then(|r| REPORT_RATES_HZ.get(r[4] as usize).copied());
-        (cur, supported)
-    } else {
-        (None, vec![])
-    };
-
-    // Onboard Profiles (0x8100)
-    let (onboard_mode, active_profile) = if let Some(idx) = conn.get_feature_idx(0x8100) {
-        let mode = conn.request(idx, 0x02, &[]).map(|r| r[4] == 1);
-        let prof = conn.request(idx, 0x04, &[]).map(|r| r[5]);
-        (mode, prof)
-    } else {
-        (None, None)
-    };
+    }
 
     MouseState {
-        connected: true,
-        name,
-        battery_pct,
-        charging,
-        dpi_x,
-        dpi_y,
-        lod,
-        polling_hz,
-        supported_polling_hz,
-        onboard_mode,
-        active_profile,
+        connected: false,
+        name: "No Mouse Detected".into(),
+        brand: "".into(),
+        hidpp_supported: false,
+        detected_mice: vec![],
+        companion_apps,
+        battery_pct: None,
+        charging: false,
+        dpi_x: None,
+        dpi_y: None,
+        lod: None,
+        polling_hz: None,
+        supported_polling_hz: vec![],
+        onboard_mode: None,
+        active_profile: None,
         pointer_speed,
         enhance_pointer_precision: enhance_ptr,
         ghub_installed,
@@ -426,7 +568,8 @@ pub fn get_mouse_state() -> MouseState {
 }
 
 pub fn set_mouse_dpi(dpi_x: u16, dpi_y: u16, lod: Option<u8>) -> Result<(), String> {
-    let conn = HidppConn::open_logitech().ok_or_else(|| "Logitech mouse not connected".to_string())?;
+    let conn =
+        HidppConn::open_logitech().ok_or_else(|| "No HID++ Logitech mouse awake".to_string())?;
     let clamped_x = dpi_x.clamp(100, 32000);
     let clamped_y = dpi_y.clamp(100, 32000);
 
@@ -441,7 +584,7 @@ pub fn set_mouse_dpi(dpi_x: u16, dpi_y: u16, lod: Option<u8>) -> Result<(), Stri
             lod_byte,
         ];
         conn.request(idx, 0x06, &params)
-            .ok_or_else(|| "Mouse rejected DPI update (check Onboard Memory mode)".to_string())?;
+            .ok_or_else(|| "Mouse rejected DPI update".to_string())?;
         return Ok(());
     }
     if let Some(idx) = conn.get_feature_idx(0x2201) {
@@ -458,7 +601,8 @@ pub fn set_polling_rate(hz: u16) -> Result<(), String> {
         .iter()
         .position(|&r| r == hz)
         .ok_or_else(|| format!("Unsupported polling rate: {} Hz", hz))? as u8;
-    let conn = HidppConn::open_logitech().ok_or_else(|| "Logitech mouse not connected".to_string())?;
+    let conn =
+        HidppConn::open_logitech().ok_or_else(|| "No HID++ Logitech mouse awake".to_string())?;
     let idx = conn
         .get_feature_idx(0x8061)
         .ok_or_else(|| "Extended Report Rate feature not supported".to_string())?;
@@ -468,11 +612,11 @@ pub fn set_polling_rate(hz: u16) -> Result<(), String> {
 }
 
 pub fn set_onboard_profile(slot: u8) -> Result<(), String> {
-    let conn = HidppConn::open_logitech().ok_or_else(|| "Logitech mouse not connected".to_string())?;
+    let conn =
+        HidppConn::open_logitech().ok_or_else(|| "No HID++ Logitech mouse awake".to_string())?;
     let idx = conn
         .get_feature_idx(0x8100)
         .ok_or_else(|| "Onboard profiles feature not supported".to_string())?;
-    // func 3 = setCurrentProfile (0x00, slot)
     conn.request(idx, 0x03, &[0x00, slot.clamp(1, 5)])
         .ok_or_else(|| "Failed to switch onboard profile".to_string())?;
     Ok(())
@@ -485,14 +629,14 @@ pub fn get_windows_mouse_settings() -> (u32, bool) {
             SPI_GETMOUSESPEED,
             0,
             Some(&mut speed as *mut u32 as *mut _),
-            windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         );
         let mut params = [0i32; 3];
         let _ = SystemParametersInfoW(
             SPI_GETMOUSE,
             0,
             Some(params.as_mut_ptr() as *mut _),
-            windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         );
         (speed, params[2] != 0)
     }
@@ -519,7 +663,7 @@ pub fn set_enhance_pointer_precision(enabled: bool) -> Result<bool, String> {
             SPI_GETMOUSE,
             0,
             Some(params.as_mut_ptr() as *mut _),
-            windows::Win32::UI::WindowsAndMessaging::SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         );
         params[2] = if enabled { 1 } else { 0 };
         SystemParametersInfoW(
