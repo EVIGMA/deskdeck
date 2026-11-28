@@ -2,6 +2,7 @@
 
 mod audio;
 mod config;
+mod controller;
 mod gamemode;
 mod hotkeys;
 mod hotplug;
@@ -9,10 +10,12 @@ mod monitor;
 mod mouse;
 mod nightlight;
 mod overlay;
+mod power;
 mod startup;
 mod tray;
+mod vibrance;
 
-use config::{AppConfig, GameModeConfig};
+use config::{default_profiles, AppConfig, GameModeConfig, ProfileConfig};
 use gamemode::{DesktopSnapshot, GameModeStatus};
 use global_hotkey::GlobalHotKeyEvent;
 use hotkeys::HotkeyController;
@@ -84,6 +87,11 @@ enum HwCommand {
     SetPointerSpeed { speed: u32 },
     SetPointerAccel { enabled: bool },
     SetNightLight { enabled: Option<bool>, strength: Option<u8>, show_osd: bool },
+    SetVibrance { level: i32 },
+    SetPowerPlan { guid: String },
+    SetScreenTimeout { seconds: u32 },
+    ApplyProfile { profile: ProfileConfig, show_osd: bool },
+    ResetDisplayDefaults { show_osd: bool },
     StopOverlappingApp { exe: String, name: String },
     ApplyGameProfile { gm: GameModeConfig, label: String, show_osd: bool },
     RestoreDesktopProfile { snap: DesktopSnapshot, show_osd: bool },
@@ -93,6 +101,9 @@ enum HwCommand {
 struct CachedHw {
     monitors: Vec<monitor::MonitorInfo>,
     night_light: nightlight::NightLightState,
+    vibrance: vibrance::VibranceState,
+    power: power::PowerState,
+    controllers: Vec<controller::ControllerInfo>,
     audio: audio::AudioState,
     mouse: mouse::MouseState,
     startup_enabled: bool,
@@ -104,6 +115,9 @@ struct FullState {
     config: AppConfig,
     monitors: Vec<monitor::MonitorInfo>,
     night_light: nightlight::NightLightState,
+    vibrance: vibrance::VibranceState,
+    power: power::PowerState,
+    controllers: Vec<controller::ControllerInfo>,
     audio: audio::AudioState,
     mouse: mouse::MouseState,
     game_mode_status: GameModeStatus,
@@ -334,6 +348,9 @@ fn push_cached_state(
         config: cfg.clone(),
         monitors: hw.monitors,
         night_light: hw.night_light,
+        vibrance: hw.vibrance,
+        power: hw.power,
+        controllers: hw.controllers,
         audio: hw.audio,
         mouse: hw.mouse,
         game_mode_status: gm_status.clone(),
@@ -394,6 +411,9 @@ fn spawn_hw_worker(
                         mon_ctrl.get_cached()
                     };
                     let nl = nightlight::get_night_light_state();
+                    let vib = vibrance::get_vibrance_state();
+                    let pwr = power::get_power_state();
+                    let ctrls = controller::get_controllers();
                     let aud = audio::get_audio_state();
                     let ms = mouse::get_mouse_state();
                     let su = startup::is_startup_enabled();
@@ -401,6 +421,9 @@ fn spawn_hw_worker(
                     if let Ok(mut g) = cache.lock() {
                         g.monitors = monitors;
                         g.night_light = nl;
+                        g.vibrance = vib;
+                        g.power = pwr;
+                        g.controllers = ctrls;
                         g.audio = aud;
                         g.mouse = ms;
                         g.startup_enabled = su;
@@ -417,8 +440,10 @@ fn spawn_hw_worker(
                 }
                 HwCommand::RefreshMouse => {
                     let ms = mouse::get_mouse_state();
+                    let ctrls = controller::get_controllers();
                     if let Ok(mut g) = cache.lock() {
                         g.mouse = ms;
+                        g.controllers = ctrls;
                     }
                     let _ = proxy.send_event(UserEvent::HwStateUpdated(None));
                 }
@@ -558,6 +583,185 @@ fn spawn_hw_worker(
                         g.night_light = nl;
                     }
                     let _ = proxy.send_event(UserEvent::HwStateUpdated(None));
+                }
+                HwCommand::SetVibrance { level } => {
+                    let toast = match vibrance::set_vibrance_level(level) {
+                        Ok(applied) => {
+                            if let Ok(mut g) = cache.lock() {
+                                g.vibrance.level = applied;
+                            }
+                            None
+                        }
+                        Err(e) => Some(e),
+                    };
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(toast));
+                }
+                HwCommand::SetPowerPlan { guid } => {
+                    let toast = match power::set_power_plan(&guid) {
+                        Ok(_) => {
+                            let pwr = power::get_power_state();
+                            let name = pwr.active_name.clone();
+                            if let Ok(mut g) = cache.lock() {
+                                g.power = pwr;
+                            }
+                            Some(format!("Windows Power Plan: {}", name))
+                        }
+                        Err(e) => Some(e),
+                    };
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(toast));
+                }
+                HwCommand::SetScreenTimeout { seconds } => {
+                    let toast = match power::set_screen_timeout_sec(seconds) {
+                        Ok(_) => {
+                            let pwr = power::get_power_state();
+                            if let Ok(mut g) = cache.lock() {
+                                g.power = pwr;
+                            }
+                            Some(if seconds == 0 {
+                                "Screen sleep set to Never".into()
+                            } else {
+                                format!("Screen sleep set to {} min", (seconds / 60).max(1))
+                            })
+                        }
+                        Err(e) => Some(e),
+                    };
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(toast));
+                }
+                HwCommand::ApplyProfile { profile, show_osd } => {
+                    if let Some(b) = profile.brightness {
+                        let clamped = mon_ctrl.set_brightness("all", b);
+                        if let Ok(mut g) = cache.lock() {
+                            for m in &mut g.monitors {
+                                m.brightness = clamped;
+                            }
+                        }
+                    }
+                    if let Some(c) = profile.contrast {
+                        let clamped = mon_ctrl.set_contrast("all", c);
+                        if let Ok(mut g) = cache.lock() {
+                            for m in &mut g.monitors {
+                                m.contrast = clamped;
+                            }
+                        }
+                    }
+                    if let Some(s) = profile.sharpness {
+                        let clamped = mon_ctrl.set_sharpness("all", s);
+                        if let Ok(mut g) = cache.lock() {
+                            for m in &mut g.monitors {
+                                if m.sharpness.is_some() {
+                                    m.sharpness = Some(clamped);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(cp) = profile.color_preset {
+                        mon_ctrl.set_color_preset("all", cp);
+                        if let Ok(mut g) = cache.lock() {
+                            for m in &mut g.monitors {
+                                if m.color_preset.is_some() {
+                                    m.color_preset = Some(cp);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(vib) = profile.vibrance {
+                        if let Ok(applied) = vibrance::set_vibrance_level(vib) {
+                            if let Ok(mut g) = cache.lock() {
+                                g.vibrance.level = applied;
+                            }
+                        }
+                    }
+                    if let Some(nl_en) = profile.night_light {
+                        let _ = nightlight::set_night_light_enabled(nl_en);
+                    }
+                    if let Some(nl_str) = profile.night_light_strength {
+                        let _ = nightlight::set_night_light_strength(nl_str);
+                    }
+                    if let Some(dpi) = profile.mouse_dpi {
+                        if mouse::set_mouse_dpi(dpi, dpi, None).is_ok() {
+                            if let Ok(mut g) = cache.lock() {
+                                g.mouse.dpi_x = Some(dpi);
+                                g.mouse.dpi_y = Some(dpi);
+                                g.mouse.onboard_mode = Some(false);
+                            }
+                        }
+                    }
+                    if let Some(hz) = profile.mouse_polling_hz {
+                        if mouse::set_polling_rate(hz).is_ok() {
+                            if let Ok(mut g) = cache.lock() {
+                                g.mouse.polling_hz = Some(hz);
+                                g.mouse.onboard_mode = Some(false);
+                            }
+                        }
+                    }
+                    if let Some(accel) = profile.mouse_accel {
+                        let _ = mouse::set_enhance_pointer_precision(accel);
+                        if let Ok(mut g) = cache.lock() {
+                            g.mouse.enhance_pointer_precision = accel;
+                        }
+                    }
+                    match profile.audio_mode.as_str() {
+                        "stereo_safe" => {
+                            let _ = audio::set_endpoint_mute(true, true);
+                        }
+                        "comms_live" => {
+                            let _ = audio::set_endpoint_mute(true, false);
+                        }
+                        _ => {}
+                    }
+                    if let Some(ref guid) = profile.power_plan_guid {
+                        if !guid.is_empty() {
+                            let _ = power::set_power_plan(guid);
+                        }
+                    }
+                    let nl = nightlight::get_night_light_state();
+                    let aud = audio::get_audio_state();
+                    let pwr = power::get_power_state();
+                    if let Ok(mut g) = cache.lock() {
+                        g.night_light = nl;
+                        g.audio = aud;
+                        g.power = pwr;
+                    }
+                    if show_osd {
+                        overlay::show_osd(&format!("Profile · {}", profile.name));
+                    }
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(Some(format!(
+                        "{} profile applied",
+                        profile.name
+                    ))));
+                }
+                HwCommand::ResetDisplayDefaults { show_osd } => {
+                    let b = mon_ctrl.set_brightness("all", 65);
+                    let c = mon_ctrl.set_contrast("all", 50);
+                    let s = mon_ctrl.set_sharpness("all", 5);
+                    mon_ctrl.set_color_preset("all", 5); // 6500K Normal
+                    let _ = vibrance::set_vibrance_level(50);
+                    let _ = nightlight::set_night_light_enabled(false);
+                    let _ = nightlight::set_night_light_strength(45);
+                    let _ = mouse::set_enhance_pointer_precision(false);
+                    let nl = nightlight::get_night_light_state();
+                    let vib = vibrance::get_vibrance_state();
+                    if let Ok(mut g) = cache.lock() {
+                        for m in &mut g.monitors {
+                            m.brightness = b;
+                            m.contrast = c;
+                            if m.sharpness.is_some() {
+                                m.sharpness = Some(s);
+                            }
+                            if m.color_preset.is_some() {
+                                m.color_preset = Some(5);
+                            }
+                        }
+                        g.night_light = nl;
+                        g.vibrance = vib;
+                        g.mouse.enhance_pointer_precision = false;
+                    }
+                    if show_osd {
+                        overlay::show_osd("Reset to Defaults");
+                    }
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(Some(
+                        "Restored safe display, color, and profile defaults".into(),
+                    )));
                 }
                 HwCommand::SetPointerSpeed { speed } => {
                     let _ = mouse::set_windows_pointer_speed(speed);
@@ -739,6 +943,9 @@ fn main() {
     let initial_hw = CachedHw {
         monitors: mon_ctrl.get_cached(),
         night_light: nightlight::get_night_light_state(),
+        vibrance: vibrance::get_vibrance_state(),
+        power: power::get_power_state(),
+        controllers: controller::get_controllers(),
         audio: audio::get_audio_state(),
         mouse: mouse::get_mouse_state(),
         startup_enabled: startup::is_startup_enabled(),
@@ -777,8 +984,8 @@ fn main() {
     let mut web_ctx = WebContext::new(Some(web_data_dir));
 
     // 1. Compact Tray Flyout Widget
-    let flyout_w = 388.0;
-    let flyout_h = 416.0;
+    let flyout_w = 376.0;
+    let flyout_h = 418.0;
     let bg_rgba = if cfg.theme == "light" {
         (255, 255, 255, 255)
     } else {
@@ -1256,6 +1463,28 @@ fn main() {
                                 show_osd: cfg.show_osd,
                             });
                         }
+                        "cycle_profile" => {
+                            if !cfg.profiles.is_empty() {
+                                let idx = cfg
+                                    .profiles
+                                    .iter()
+                                    .position(|p| p.id == cfg.active_profile)
+                                    .map(|i| (i + 1) % cfg.profiles.len())
+                                    .unwrap_or(0);
+                                let prof = cfg.profiles[idx].clone();
+                                cfg.active_profile = prof.id.clone();
+                                if let Some(dim) = prof.oled_dim {
+                                    cfg.oled_dim_enabled = dim;
+                                    overlay::set_oled_dim(cfg.oled_dim_enabled, cfg.oled_dim_level);
+                                }
+                                let _ = cfg.save();
+                                let _ = hw_tx.send(HwCommand::ApplyProfile {
+                                    profile: prof,
+                                    show_osd: cfg.show_osd,
+                                });
+                                push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
+                            }
+                        }
                         "toggle_game_mode" => {
                             let next = !gm_status.active;
                             toggle_game_mode(
@@ -1436,6 +1665,132 @@ fn main() {
                                     }
                                 }
                             }
+                        }
+                        "set_sharpness" => {
+                            let id = v.get("monitor_id").and_then(|s| s.as_str()).unwrap_or("all");
+                            let val = v.get("value").and_then(|n| n.as_u64()).unwrap_or(5) as u32;
+                            let clamped = mon_ctrl.set_sharpness(id, val);
+                            if let Ok(mut g) = hw_cache.lock() {
+                                for m in &mut g.monitors {
+                                    if id == "all" || m.id == id {
+                                        m.sharpness = Some(clamped);
+                                    }
+                                }
+                            }
+                        }
+                        "set_color_preset" => {
+                            let id = v.get("monitor_id").and_then(|s| s.as_str()).unwrap_or("all");
+                            let preset = v.get("preset").and_then(|n| n.as_u64()).unwrap_or(5) as u32;
+                            mon_ctrl.set_color_preset(id, preset);
+                            if let Ok(mut g) = hw_cache.lock() {
+                                for m in &mut g.monitors {
+                                    if id == "all" || m.id == id {
+                                        m.color_preset = Some(preset);
+                                    }
+                                }
+                            }
+                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
+                        }
+                        "sleep_monitors" => {
+                            mon_ctrl.sleep_monitors();
+                            push_toast(&settings_wv, "Putting display into standby...");
+                        }
+                        "set_vibrance" => {
+                            let lvl = v.get("level").and_then(|n| n.as_i64()).unwrap_or(50) as i32;
+                            let _ = hw_tx.send(HwCommand::SetVibrance { level: lvl });
+                        }
+                        "set_power_plan" => {
+                            if let Some(guid) = v.get("guid").and_then(|s| s.as_str()) {
+                                let _ = hw_tx.send(HwCommand::SetPowerPlan {
+                                    guid: guid.to_string(),
+                                });
+                            }
+                        }
+                        "set_screen_timeout" => {
+                            let secs = v.get("seconds").and_then(|n| n.as_u64()).unwrap_or(180) as u32;
+                            let _ = hw_tx.send(HwCommand::SetScreenTimeout { seconds: secs });
+                        }
+                        "apply_profile" => {
+                            if let Some(pid) = v.get("id").and_then(|s| s.as_str()) {
+                                if let Some(prof) = cfg.profiles.iter().find(|p| p.id == pid).cloned() {
+                                    cfg.active_profile = prof.id.clone();
+                                    if let Some(dim) = prof.oled_dim {
+                                        cfg.oled_dim_enabled = dim;
+                                        overlay::set_oled_dim(cfg.oled_dim_enabled, cfg.oled_dim_level);
+                                    }
+                                    let _ = cfg.save();
+                                    let _ = hw_tx.send(HwCommand::ApplyProfile {
+                                        profile: prof,
+                                        show_osd: cfg.show_osd,
+                                    });
+                                    push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
+                                }
+                            }
+                        }
+                        "update_profile" => {
+                            if let (Some(pid), Some(p)) = (
+                                v.get("id").and_then(|s| s.as_str()),
+                                v.get("patch").and_then(|o| o.as_object()),
+                            ) {
+                                if let Some(prof) = cfg.profiles.iter_mut().find(|x| x.id == pid) {
+                                    if let Some(val) = p.get("brightness") {
+                                        prof.brightness = val.as_u64().map(|n| (n as u32).min(100));
+                                    }
+                                    if let Some(val) = p.get("contrast") {
+                                        prof.contrast = val.as_u64().map(|n| (n as u32).min(100));
+                                    }
+                                    if let Some(val) = p.get("sharpness") {
+                                        prof.sharpness = val.as_u64().map(|n| (n as u32).min(10));
+                                    }
+                                    if let Some(val) = p.get("color_preset") {
+                                        prof.color_preset = val.as_u64().map(|n| n as u32);
+                                    }
+                                    if let Some(val) = p.get("vibrance") {
+                                        prof.vibrance = val.as_i64().map(|n| (n as i32).clamp(0, 100));
+                                    }
+                                    if let Some(val) = p.get("night_light") {
+                                        prof.night_light = val.as_bool();
+                                    }
+                                    if let Some(val) = p.get("night_light_strength") {
+                                        prof.night_light_strength = val.as_u64().map(|n| (n as u8).min(100));
+                                    }
+                                    if let Some(val) = p.get("oled_dim") {
+                                        prof.oled_dim = val.as_bool();
+                                    }
+                                    if let Some(val) = p.get("mouse_dpi") {
+                                        prof.mouse_dpi = val.as_u64().map(|n| n as u16);
+                                    }
+                                    if let Some(val) = p.get("mouse_polling_hz") {
+                                        prof.mouse_polling_hz = val.as_u64().map(|n| n as u16);
+                                    }
+                                    if let Some(val) = p.get("mouse_accel") {
+                                        prof.mouse_accel = val.as_bool();
+                                    }
+                                    if let Some(s) = p.get("audio_mode").and_then(|x| x.as_str()) {
+                                        prof.audio_mode = s.to_string();
+                                    }
+                                    if let Some(val) = p.get("power_plan_guid") {
+                                        prof.power_plan_guid = val
+                                            .as_str()
+                                            .filter(|s| !s.is_empty())
+                                            .map(|s| s.to_string());
+                                    }
+                                    let _ = cfg.save();
+                                    push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
+                                }
+                            }
+                        }
+                        "reset_defaults" => {
+                            cfg.profiles = default_profiles();
+                            cfg.active_profile = "desktop".into();
+                            cfg.oled_dim_enabled = false;
+                            cfg.oled_dim_level = 30;
+                            let _ = cfg.save();
+                            overlay::set_oled_dim(false, cfg.oled_dim_level);
+                            let _ = hw_tx.send(HwCommand::ResetDisplayDefaults {
+                                show_osd: cfg.show_osd,
+                            });
+                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                         }
                         "set_oled_dim" => {
                             cfg.oled_dim_enabled = v.get("enabled").and_then(|b| b.as_bool()).unwrap_or(false);

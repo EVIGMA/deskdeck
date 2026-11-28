@@ -28,6 +28,9 @@
       </div>
     </div>
 
+    <!-- Active Mode / Profile Switcher Strip -->
+    <div class="flyout-profile-strip" id="fly-profile-strip"></div>
+
     <div class="flyout-body">
       <!-- Display Card -->
       <div class="card">
@@ -43,14 +46,14 @@
         </div>
         <div class="preset-row">
           <div class="pill-group" id="fly-bright-presets">
-            <button class="chip" data-bright="10">10%</button>
-            <button class="chip" data-bright="35">35%</button>
+            <button class="chip" data-bright="15">15%</button>
+            <button class="chip" data-bright="40">40%</button>
             <button class="chip" data-bright="70">70%</button>
             <button class="chip" data-bright="100">100%</button>
           </div>
           <div class="pill-group">
-            <button class="chip" id="fly-night-light-btn" title="Toggle Windows Night Light">Night</button>
-            <button class="chip" id="fly-oled-dim-btn" title="Pure-black dim overlay below 0% brightness">Dim</button>
+            <button class="chip" id="fly-night-light-btn" title="Windows Night Light (Ctrl+Alt+N)">Night</button>
+            <button class="chip" id="fly-oled-dim-btn" title="OLED Extra Dim (Ctrl+Alt+H)">Dim</button>
           </div>
         </div>
         <div class="slider-wrap hidden" id="fly-oled-dim-row">
@@ -60,17 +63,10 @@
         </div>
       </div>
 
-      <!-- Audio Card -->
+      <!-- Audio Card (Pure functionality) -->
       <div class="card">
-        <div class="card-head">
-          <div class="card-title">
-            <span class="ic sm" data-ic="audio"></span>
-            <span id="fly-audio-title">Audio</span>
-          </div>
-          <span class="badge" id="fly-xm6-badge"><span class="dot"></span>Ready</span>
-        </div>
         <div class="inline-row">
-          <button class="icon-btn" id="fly-vol-mute" title="Mute speaker" style="width:28px;height:28px;">
+          <button class="icon-btn" id="fly-vol-mute" title="Mute audio" style="width:28px;height:28px;">
             <span class="ic sm" data-ic="vol_up" id="fly-vol-ic"></span>
           </button>
           <input type="range" min="0" max="100" value="35" class="slider" id="fly-vol-slider" />
@@ -78,14 +74,14 @@
         </div>
         <div class="inline-row">
           <select class="select" id="fly-output-select" style="flex:1;min-width:0;"></select>
-          <button class="mute-pill" id="fly-mic-mute" title="Toggle Microphone Mute">
+          <button class="mute-pill" id="fly-mic-mute" title="Toggle Microphone (Ctrl+Alt+M)">
             <span class="ic sm" data-ic="mic" id="fly-mic-ic"></span>
             <span id="fly-mic-label">Mic</span>
           </button>
         </div>
       </div>
 
-      <!-- Plug-and-Play Mouse Card -->
+      <!-- Mouse Card (Pure functionality) -->
       <div class="card">
         <div class="card-head">
           <div class="card-title">
@@ -94,13 +90,21 @@
           </div>
           <div class="inline-row" style="gap:6px;">
             <span class="badge ok" id="fly-mouse-bat"><span class="dot"></span>--%</span>
-            <button class="btn sm" id="fly-open-companion" title="Open Mouse Software">App</button>
+            <span class="badge" id="fly-mouse-hz">-- Hz</span>
           </div>
         </div>
         <div class="preset-row" id="fly-mouse-hidpp-row">
           <div class="pill-group" id="fly-dpi-pills"></div>
-          <span class="badge" id="fly-mouse-hz">-- Hz</span>
         </div>
+      </div>
+
+      <!-- Auto-appearing Wireless Controller Pill (Hidden when none connected) -->
+      <div class="controller-strip hidden" id="fly-controller-strip">
+        <span class="inline-row" style="gap:7px;color:var(--fg);font-weight:500;">
+          <span class="ic sm" data-ic="gamepad"></span>
+          <span id="fly-ctrl-name">Controller</span>
+        </span>
+        <span class="badge ok" id="fly-ctrl-bat"><span class="dot"></span>--%</span>
       </div>
     </div>
   </div>
@@ -133,15 +137,18 @@
         <div class="menu-wrap" data-menu="devices">
           <button class="menu-trigger">Devices</button>
           <div class="menu-dropdown">
-            <button class="menu-item" data-nav-tab="audio"><span>Audio &amp; Headset</span><span class="menu-kbd">Ctrl+1</span></button>
-            <button class="menu-item" data-nav-tab="display"><span>Display &amp; OLED</span><span class="menu-kbd">Ctrl+2</span></button>
-            <button class="menu-item" data-nav-tab="mouse"><span>Mouse</span><span class="menu-kbd">Ctrl+3</span></button>
-            <button class="menu-item" data-nav-tab="gamemode"><span>Game Mode</span><span class="menu-kbd">Ctrl+4</span></button>
+            <button class="menu-item" data-nav-tab="profiles"><span>Profiles &amp; Modes</span><span class="menu-kbd">Ctrl+1</span></button>
+            <button class="menu-item" data-nav-tab="audio"><span>Audio &amp; Headset</span><span class="menu-kbd">Ctrl+2</span></button>
+            <button class="menu-item" data-nav-tab="display"><span>Display &amp; OLED</span><span class="menu-kbd">Ctrl+3</span></button>
+            <button class="menu-item" data-nav-tab="mouse"><span>Mouse</span><span class="menu-kbd">Ctrl+4</span></button>
+            <button class="menu-item" data-nav-tab="gamemode"><span>Game Mode</span><span class="menu-kbd">Ctrl+5</span></button>
             <div class="menu-sep"></div>
             <button class="menu-item" data-menu-cmd="toggle_game_mode"><span>Toggle Game Mode</span><span class="menu-kbd">Ctrl+Alt+G</span></button>
             <button class="menu-item" data-menu-cmd="toggle_night_light"><span>Toggle Night Light</span><span class="menu-kbd">Ctrl+Alt+N</span></button>
             <button class="menu-item" data-menu-cmd="toggle_oled_dim"><span>Toggle OLED Extra Dim</span><span class="menu-kbd">Ctrl+Alt+H</span></button>
             <button class="menu-item" data-menu-cmd="toggle_mic_mute"><span>Toggle Mic Mute</span><span class="menu-kbd">Ctrl+Alt+M</span></button>
+            <div class="menu-sep"></div>
+            <button class="menu-item" data-menu-cmd="reset_defaults"><span>Reset Hardware Defaults</span></button>
           </div>
         </div>
 
@@ -201,7 +208,12 @@
         </button>
 
         <div class="nav-group-label">Devices</div>
-        <button class="nav-item active" data-tab="audio">
+        <button class="nav-item active" data-tab="profiles">
+          <span class="ic" data-ic="layers"></span>
+          <span>Profiles</span>
+          <span class="nav-meta" id="nav-meta-profile">Desktop</span>
+        </button>
+        <button class="nav-item" data-tab="audio">
           <span class="ic" data-ic="audio"></span>
           <span>Audio</span>
           <span class="nav-meta" id="nav-meta-audio">--</span>
@@ -236,20 +248,150 @@
           <span>General</span>
         </button>
 
-        <div class="sidebar-footer">
-          <button class="btn sm" id="btn-settings-refresh" style="flex:1;justify-content:center;">
-            <span class="ic sm" data-ic="refresh"></span>
-            <span>Rescan</span>
-          </button>
-          <button class="btn sm" id="btn-sidebar-zoom" title="Reset Zoom (Ctrl+0)" style="font-variant-numeric:tabular-nums;">100%</button>
+        <div class="sidebar-footer" style="flex-direction:column;align-items:stretch;">
+          <div class="sidebar-ctrl-pill hidden" id="sb-controller-pill">
+            <span class="inline-row" style="gap:7px;">
+              <span class="ic sm" data-ic="gamepad"></span>
+              <span id="sb-ctrl-name">Controller</span>
+            </span>
+            <span class="badge ok" id="sb-ctrl-bat" style="height:20px;font-size:10.5px;"><span class="dot"></span>--%</span>
+          </div>
+          <div class="inline-row">
+            <button class="btn sm" id="btn-settings-refresh" style="flex:1;justify-content:center;">
+              <span class="ic sm" data-ic="refresh"></span>
+              <span>Rescan</span>
+            </button>
+            <button class="btn sm" id="btn-sidebar-zoom" title="Reset Zoom (Ctrl+0)" style="font-variant-numeric:tabular-nums;">100%</button>
+          </div>
         </div>
       </aside>
       <div class="sidebar-resizer" id="sidebar-resizer" title="Drag to resize · Double-click to reset"></div>
 
       <main class="main-panel">
         <div class="main-inner">
+          <!-- TAB: PROFILES -->
+          <section class="tab-page" id="tab-profiles">
+            <div class="page-head-row">
+              <div>
+                <h1 class="page-title">Profiles</h1>
+                <p class="page-subtitle">Pre-tuned 1-click setups for Desktop, Competitive gaming, Cinema, and Night — customize any setting or reset safely anytime.</p>
+              </div>
+              <button class="btn sm" id="btn-reset-defaults" title="Restore safe neutral display, vibrance, and profile defaults">
+                <span class="ic sm" data-ic="rotate_ccw"></span>
+                <span>Reset to Defaults</span>
+              </button>
+            </div>
+
+            <div class="section-label">Quick Switch</div>
+            <div class="profile-grid" id="profiles-grid"></div>
+
+            <div class="section-label" id="prof-edit-heading">Customize Active Profile</div>
+            <div class="group-card" id="prof-editor-card">
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Display Brightness</div>
+                  <div class="setting-desc">Hardware DDC/CI luminance applied by this profile</div>
+                </div>
+                <div class="setting-control" style="width:240px;">
+                  <input type="range" min="0" max="100" value="65" class="slider" id="pe-bright" />
+                  <span class="val-num" id="pe-bright-val">65%</span>
+                </div>
+              </div>
+              <div class="setting-row" id="pe-vib-row">
+                <div class="setting-info">
+                  <div class="setting-title">Digital Vibrance (NVIDIA)</div>
+                  <div class="setting-desc">Color saturation boost (50% neutral · 65–75% competitive FPS)</div>
+                </div>
+                <div class="setting-control" style="width:240px;">
+                  <input type="range" min="0" max="100" value="50" class="slider" id="pe-vib" />
+                  <span class="val-num" id="pe-vib-val">50%</span>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Monitor Sharpness &amp; Color Tone</div>
+                  <div class="setting-desc">Direct hardware VCP sharpness (0–10) and color temperature</div>
+                </div>
+                <div class="setting-control">
+                  <select class="select" id="pe-sharp" style="width:105px;">
+                    <option value="">Keep</option>
+                    <option value="3">Soft (3)</option>
+                    <option value="4">Cinema (4)</option>
+                    <option value="5">Default (5)</option>
+                    <option value="6">Crisp (6)</option>
+                    <option value="7">Sharp (7)</option>
+                  </select>
+                  <select class="select" id="pe-color" style="width:145px;">
+                    <option value="">Keep Tone</option>
+                    <option value="4">5000K Warm</option>
+                    <option value="5">6500K Normal</option>
+                    <option value="7">8200K Cool</option>
+                    <option value="11">User Preset</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Night Light &amp; OLED Extra Dim</div>
+                  <div class="setting-desc">Toggle Windows Night Light warmth or pure-black sub-0% overlay</div>
+                </div>
+                <div class="setting-control">
+                  <span style="font-size:12px;color:var(--fg-muted);">Night</span>
+                  <div class="toggle" id="pe-nl-toggle"></div>
+                  <span style="font-size:12px;color:var(--fg-muted);margin-left:8px;">Dim</span>
+                  <div class="toggle" id="pe-dim-toggle"></div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Mouse DPI &amp; Polling Rate</div>
+                  <div class="setting-desc">Applied directly via Logitech HID++ 2.0 (leave Keep to skip)</div>
+                </div>
+                <div class="setting-control">
+                  <select class="select" id="pe-dpi" style="width:118px;">
+                    <option value="">Keep DPI</option>
+                    <option value="400">400 DPI</option>
+                    <option value="800">800 DPI</option>
+                    <option value="1200">1200 DPI</option>
+                    <option value="1600">1600 DPI</option>
+                    <option value="3200">3200 DPI</option>
+                  </select>
+                  <select class="select" id="pe-hz" style="width:118px;">
+                    <option value="">Keep Hz</option>
+                    <option value="1000">1000 Hz</option>
+                    <option value="2000">2000 Hz</option>
+                    <option value="4000">4000 Hz</option>
+                    <option value="8000">8000 Hz</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Headphones &amp; Mic Behavior</div>
+                  <div class="setting-desc">Cinema locks pure stereo by muting mic so Bluetooth headsets never drop quality</div>
+                </div>
+                <div class="setting-control">
+                  <select class="select" id="pe-audio" style="width:205px;">
+                    <option value="keep">Keep current audio</option>
+                    <option value="stereo_safe">Pure Stereo (mute mic)</option>
+                    <option value="comms_live">Comms Ready (unmute mic)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Windows Power Plan (Optional)</div>
+                  <div class="setting-desc">Pass-through switch to a native Windows power plan — or leave untouched</div>
+                </div>
+                <div class="setting-control">
+                  <select class="select" id="pe-power" style="width:205px;"></select>
+                </div>
+              </div>
+            </div>
+          </section>
+
           <!-- TAB: AUDIO -->
-          <section class="tab-page" id="tab-audio">
+          <section class="tab-page hidden" id="tab-audio">
             <h1 class="page-title">Audio</h1>
             <p class="page-subtitle">Manage active Windows endpoints, microphone mute, and Bluetooth LE Audio stereo mode.</p>
 
@@ -349,11 +491,49 @@
 
           <!-- TAB: DISPLAY -->
           <section class="tab-page hidden" id="tab-display">
-            <h1 class="page-title">Display</h1>
-            <p class="page-subtitle">Direct hardware DDC/CI brightness &amp; contrast with OLED-safe software dimming.</p>
+            <div class="page-head-row">
+              <div>
+                <h1 class="page-title">Display</h1>
+                <p class="page-subtitle">Hardware DDC/CI monitor controls, NVIDIA Digital Vibrance, Night Light, and native Windows display power.</p>
+              </div>
+              <button class="btn sm" id="btn-display-reset" title="Restore neutral 65% brightness, 50% contrast/vibrance, and default tone">
+                <span class="ic sm" data-ic="rotate_ccw"></span>
+                <span>Reset Defaults</span>
+              </button>
+            </div>
 
             <div class="section-label">Connected Monitors</div>
             <div class="group-card" id="set-monitors-list"></div>
+
+            <div id="vibrance-section" class="hidden">
+              <div class="section-label">Competitive &amp; Color (NVIDIA)</div>
+              <div class="group-card">
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-title">Digital Vibrance</div>
+                    <div class="setting-desc">Native NVIDIA driver saturation (50% default · 65–75% FPS clarity)</div>
+                  </div>
+                  <div class="setting-control" style="width:240px;">
+                    <input type="range" min="0" max="100" value="50" class="slider" id="set-vib-slider" />
+                    <span class="val-num" id="set-vib-val">50%</span>
+                  </div>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-title">Quick Vibrance Presets</div>
+                    <div class="setting-desc">Jump straight between accurate neutral and competitive saturation</div>
+                  </div>
+                  <div class="setting-control">
+                    <div class="pill-group" id="set-vib-presets">
+                      <button class="chip" data-vib="50">50% Default</button>
+                      <button class="chip" data-vib="65">65%</button>
+                      <button class="chip" data-vib="75">75% Comp</button>
+                      <button class="chip" data-vib="85">85%</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
 
             <div class="section-label">Night Mode &amp; OLED Dimming</div>
             <div class="group-card">
@@ -405,6 +585,48 @@
                     <button data-step="5">5%</button>
                     <button data-step="10">10%</button>
                     <button data-step="15">15%</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="power-section" class="hidden">
+              <div class="section-label">Windows Power &amp; OLED Care</div>
+              <div class="group-card">
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-title">Windows Power Plan</div>
+                    <div class="setting-desc">Direct shortcut to Windows's own power scheme — never overrides Windows</div>
+                  </div>
+                  <div class="setting-control" style="width:230px;">
+                    <select class="select" id="set-power-plan" style="width:100%;"></select>
+                  </div>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-title">Screen Sleep Timeout</div>
+                    <div class="setting-desc">Reads &amp; writes Windows's native screen-off timer (helps prevent OLED burn-in)</div>
+                  </div>
+                  <div class="setting-control" style="width:170px;">
+                    <select class="select" id="set-screen-timeout" style="width:100%;">
+                      <option value="60">1 minute</option>
+                      <option value="180">3 minutes</option>
+                      <option value="300">5 minutes</option>
+                      <option value="600">10 minutes</option>
+                      <option value="900">15 minutes</option>
+                      <option value="1800">30 minutes</option>
+                      <option value="0">Never</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-title">OLED Standby &amp; System Power</div>
+                    <div class="setting-desc">Put your monitor into instant standby now or open Windows Power &amp; Battery</div>
+                  </div>
+                  <div class="setting-control">
+                    <button class="btn sm" id="btn-sleep-monitor"><span class="ic sm" data-ic="moon"></span>Sleep Display</button>
+                    <button class="btn sm" id="btn-open-power"><span class="ic sm" data-ic="external"></span>Windows Power</button>
                   </div>
                 </div>
               </div>
@@ -795,6 +1017,15 @@
                 </div>
                 <div class="setting-control">
                   <button class="btn sm" id="btn-open-config"><span class="ic sm" data-ic="folder"></span>Open Folder</button>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-title">Reset Hardware &amp; Profiles</div>
+                  <div class="setting-desc">Restore safe neutral display, Digital Vibrance (50%), Night Light Off, and default profiles</div>
+                </div>
+                <div class="setting-control">
+                  <button class="btn sm" id="btn-general-reset"><span class="ic sm" data-ic="rotate_ccw"></span>Reset Defaults</button>
                 </div>
               </div>
               <div class="setting-row">

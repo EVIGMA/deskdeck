@@ -8,6 +8,7 @@
 
   const HOTKEY_META = [
     { key: "toggle_flyout", title: "Toggle Quick Panel", desc: "Open or hide the taskbar flyout widget" },
+    { key: "cycle_profile", title: "Cycle Profile", desc: "Step through Desktop, Competitive, Cinema, and Night modes" },
     { key: "toggle_game_mode", title: "Toggle Game Mode", desc: "Switch between your Gaming and Desktop hardware profiles" },
     { key: "brightness_up", title: "Brightness Up", desc: "Increase display brightness by step" },
     { key: "brightness_down", title: "Brightness Down", desc: "Decrease display brightness by step" },
@@ -277,6 +278,18 @@
         : "Game On"
       : "Game";
 
+    // Active Mode / Profile Switcher Strip
+    const pStrip = document.getElementById("fly-profile-strip");
+    if (pStrip && cfg.profiles) {
+      const shortNames = { desktop: "Desktop", competitive: "Comp", cinema: "Cinema", night: "Night" };
+      pStrip.innerHTML = cfg.profiles
+        .map((p) => {
+          const isAct = cfg.active_profile === p.id;
+          return `<button class="flyout-prof-btn ${isAct ? "active" : ""}" data-fly-prof="${escapeHtml(p.id)}"><span class="dot"></span>${escapeHtml(shortNames[p.id] || p.name)}</button>`;
+        })
+        .join("");
+    }
+
     document.getElementById("fly-mon-name").textContent = mon ? mon.name : "Display";
     const bright = mon ? mon.brightness : 50;
     document.getElementById("fly-bright-val").textContent = `${bright}%`;
@@ -299,13 +312,7 @@
       nlBtn.classList.toggle("active", state.night_light.enabled);
     }
 
-    // Audio
-    const xm6 = aud.xm6;
-    document.getElementById("fly-audio-title").textContent = xm6.detected ? xm6.device_name : "Audio";
-    const badge = document.getElementById("fly-xm6-badge");
-    badge.className = "badge " + (xm6.device_supports_le_audio ? "ok" : xm6.is_mic_safe_stereo ? "accent" : "warn");
-    badge.innerHTML = `<span class="dot"></span>${xm6.device_supports_le_audio ? "LE Audio" : xm6.hands_free_state === "disabled" ? "Stereo" : xm6.detected ? "Classic BT" : "Ready"}`;
-
+    // Audio (Pure functionality)
     const vSlider = document.getElementById("fly-vol-slider");
     if (document.activeElement !== vSlider) vSlider.value = aud.master_volume;
     document.getElementById("fly-vol-val").textContent = aud.master_muted ? "Muted" : `${aud.master_volume}%`;
@@ -339,27 +346,35 @@
       batEl.className = "badge";
     }
 
-    const compBtn = document.getElementById("fly-open-companion");
-    const primaryApp = mouse.companion_apps && mouse.companion_apps[0];
-    if (primaryApp) {
-      compBtn.textContent = primaryApp.name.replace("Logitech ", "");
-      compBtn.dataset.path = primaryApp.path;
-      compBtn.classList.remove("hidden");
-    } else {
-      compBtn.classList.add("hidden");
-    }
-
     const hidppRow = document.getElementById("fly-mouse-hidpp-row");
     hidppRow.classList.toggle("hidden", !mouse.hidpp_supported);
+    const hzBadge = document.getElementById("fly-mouse-hz");
     if (mouse.hidpp_supported) {
-      document.getElementById("fly-mouse-hz").textContent = mouse.polling_hz ? `${mouse.polling_hz} Hz` : "-- Hz";
-      // Keep flyout DPI chips clean on a single row (max 4 pills: 400 / 800 / 1600 / 3200)
+      hzBadge.classList.remove("hidden");
+      hzBadge.textContent = mouse.polling_hz ? `${mouse.polling_hz} Hz` : "-- Hz";
       const flyDpis = cfg.dpi_presets.length > 4
         ? [cfg.dpi_presets[0], cfg.dpi_presets[1], cfg.dpi_presets[3] || cfg.dpi_presets[2], cfg.dpi_presets[cfg.dpi_presets.length - 1]]
         : cfg.dpi_presets;
       document.getElementById("fly-dpi-pills").innerHTML = flyDpis
         .map((dpi) => `<button class="chip ${mouse.dpi_x === dpi ? "active" : ""}" data-dpi="${dpi}">${dpi}</button>`)
         .join("");
+    } else {
+      hzBadge.classList.add("hidden");
+    }
+
+    // Auto-appearing Controller Pill (only visible when connected!)
+    const ctrlStrip = document.getElementById("fly-controller-strip");
+    const ctrl = state.controllers && state.controllers[0];
+    if (ctrlStrip) {
+      if (ctrl) {
+        ctrlStrip.classList.remove("hidden");
+        document.getElementById("fly-ctrl-name").textContent = ctrl.name;
+        const cBat = document.getElementById("fly-ctrl-bat");
+        cBat.innerHTML = `<span class="dot"></span>${ctrl.battery_pct !== null ? ctrl.battery_pct + "%" : ctrl.wired ? "Wired" : "Connected"}`;
+        cBat.className = "badge " + (ctrl.battery_pct !== null && ctrl.battery_pct <= 25 ? "warn" : "ok");
+      } else {
+        ctrlStrip.classList.add("hidden");
+      }
     }
 
     syncAllSliderFills();
@@ -382,10 +397,85 @@
     const sbGmPill = document.getElementById("sb-gm-pill");
     sbGmPill.className = "badge " + (gms.active ? "ok" : "");
     sbGmPill.innerHTML = `<span class="dot"></span>${gms.active ? "Active" : gm.auto_detect ? "Auto" : "Off"}`;
+    const activeProfObj = (cfg.profiles || []).find((p) => p.id === cfg.active_profile) || (cfg.profiles || [])[0];
+    const navProf = document.getElementById("nav-meta-profile");
+    if (navProf && activeProfObj) navProf.textContent = activeProfObj.name;
     document.getElementById("nav-meta-audio").textContent = aud.master_muted ? "Muted" : `${aud.master_volume}%`;
     document.getElementById("nav-meta-display").textContent = state.monitors[0] ? `${state.monitors[0].brightness}%` : "--";
     document.getElementById("nav-meta-mouse").textContent =
       mouse.connected && mouse.battery_pct !== null ? `${mouse.battery_pct}%` : mouse.connected ? mouse.brand : "--";
+
+    // Auto-appearing sidebar Controller Pill (invisible when no controller is connected)
+    const sbCtrl = document.getElementById("sb-controller-pill");
+    const ctrl = state.controllers && state.controllers[0];
+    if (sbCtrl) {
+      if (ctrl) {
+        sbCtrl.classList.remove("hidden");
+        document.getElementById("sb-ctrl-name").textContent = ctrl.name;
+        const cBat = document.getElementById("sb-ctrl-bat");
+        cBat.innerHTML = `<span class="dot"></span>${ctrl.battery_pct !== null ? ctrl.battery_pct + "%" : ctrl.wired ? "Wired" : "On"}`;
+        cBat.className = "badge " + (ctrl.battery_pct !== null && ctrl.battery_pct <= 25 ? "warn" : "ok");
+      } else {
+        sbCtrl.classList.add("hidden");
+      }
+    }
+
+    // --- Profiles Tab ---
+    const profGrid = document.getElementById("profiles-grid");
+    if (profGrid && cfg.profiles) {
+      profGrid.innerHTML = cfg.profiles
+        .map((p) => {
+          const isAct = cfg.active_profile === p.id;
+          const tags = [];
+          if (p.brightness !== null && p.brightness !== undefined) tags.push(`${p.brightness}% Bright`);
+          if (p.vibrance !== null && p.vibrance !== undefined && state.vibrance?.supported) tags.push(`${p.vibrance}% Vib`);
+          if (p.night_light) tags.push("Night Light");
+          if (p.mouse_polling_hz) tags.push(`${p.mouse_polling_hz >= 1000 ? p.mouse_polling_hz / 1000 + "K" : p.mouse_polling_hz} Hz`);
+          if (p.audio_mode === "stereo_safe") tags.push("Pure Stereo");
+          return `
+            <button class="profile-card ${isAct ? "active" : ""}" data-prof-id="${escapeHtml(p.id)}">
+              <div class="profile-card-head">
+                <span class="profile-card-title">
+                  <span class="ic sm" data-ic="${escapeHtml(p.icon || "layers")}"></span>
+                  <span>${escapeHtml(p.name)}</span>
+                </span>
+                ${isAct ? `<span class="badge accent" style="height:20px;font-size:10.5px;"><span class="dot"></span>Active</span>` : ""}
+              </div>
+              <div class="profile-card-desc">${escapeHtml(p.desc)}</div>
+              <div class="profile-card-meta">${tags.map((t) => `<span class="profile-tag">${escapeHtml(t)}</span>`).join("")}</div>
+            </button>`;
+        })
+        .join("");
+      hydrateIcons(profGrid);
+    }
+
+    if (activeProfObj) {
+      document.getElementById("prof-edit-heading").textContent = `Customize ${activeProfObj.name} Profile`;
+      const peBright = document.getElementById("pe-bright");
+      if (document.activeElement !== peBright) peBright.value = activeProfObj.brightness ?? 65;
+      document.getElementById("pe-bright-val").textContent = `${peBright.value}%`;
+
+      const vibRow = document.getElementById("pe-vib-row");
+      vibRow.classList.toggle("hidden", !state.vibrance?.supported);
+      const peVib = document.getElementById("pe-vib");
+      if (document.activeElement !== peVib) peVib.value = activeProfObj.vibrance ?? 50;
+      document.getElementById("pe-vib-val").textContent = `${peVib.value}%`;
+
+      document.getElementById("pe-sharp").value = activeProfObj.sharpness !== null && activeProfObj.sharpness !== undefined ? String(activeProfObj.sharpness) : "";
+      document.getElementById("pe-color").value = activeProfObj.color_preset !== null && activeProfObj.color_preset !== undefined ? String(activeProfObj.color_preset) : "";
+      document.getElementById("pe-nl-toggle").classList.toggle("on", Boolean(activeProfObj.night_light));
+      document.getElementById("pe-dim-toggle").classList.toggle("on", Boolean(activeProfObj.oled_dim));
+      document.getElementById("pe-dpi").value = activeProfObj.mouse_dpi ? String(activeProfObj.mouse_dpi) : "";
+      document.getElementById("pe-hz").value = activeProfObj.mouse_polling_hz ? String(activeProfObj.mouse_polling_hz) : "";
+      document.getElementById("pe-audio").value = activeProfObj.audio_mode || "keep";
+
+      const pePower = document.getElementById("pe-power");
+      const plans = state.power?.plans || [];
+      pePower.innerHTML =
+        `<option value="">Keep Windows plan</option>` +
+        plans.map((pl) => `<option value="${escapeHtml(pl.guid)}">${escapeHtml(pl.name)}</option>`).join("");
+      pePower.value = activeProfObj.power_plan_guid || "";
+    }
 
     // Sidebar width & zoom readouts
     if (cfg.sidebar_width) {
@@ -474,8 +564,40 @@
       monBox.innerHTML = `<div class="setting-row"><div class="setting-info"><div class="setting-title">No DDC/CI monitors detected</div></div></div>`;
     } else {
       monBox.innerHTML = state.monitors
-        .map(
-          (m) => `
+        .map((m) => {
+          const sharpRow =
+            m.sharpness !== null && m.sharpness !== undefined
+              ? `
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">${escapeHtml(m.name)} — Sharpness</div>
+            <div class="setting-desc">Hardware VCP 0x87 edge crispness (4 Cinema · 5 Default · 6–7 FPS)</div>
+          </div>
+          <div class="setting-control" style="width:240px;">
+            <input type="range" min="0" max="${m.max_sharpness || 10}" value="${m.sharpness}" class="slider mon-sharp" data-id="${escapeHtml(m.id)}" />
+            <span class="val-num">${m.sharpness}</span>
+          </div>
+        </div>`
+              : "";
+          const colorRow =
+            m.color_preset !== null && m.color_preset !== undefined
+              ? `
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">${escapeHtml(m.name)} — Color Tone</div>
+            <div class="setting-desc">Hardware monitor color temperature (VCP 0x14)</div>
+          </div>
+          <div class="setting-control">
+            <div class="segmented mon-color-seg" data-id="${escapeHtml(m.id)}">
+              <button data-cp="4" class="${m.color_preset === 4 ? "active" : ""}">Warm</button>
+              <button data-cp="5" class="${m.color_preset === 5 ? "active" : ""}">Normal</button>
+              <button data-cp="7" class="${m.color_preset === 7 ? "active" : ""}">Cool</button>
+              <button data-cp="11" class="${m.color_preset === 11 ? "active" : ""}">User</button>
+            </div>
+          </div>
+        </div>`
+              : "";
+          return `
         <div class="setting-row">
           <div class="setting-info">
             <div class="setting-title">${escapeHtml(m.name)} — Brightness</div>
@@ -489,15 +611,58 @@
         <div class="setting-row">
           <div class="setting-info">
             <div class="setting-title">${escapeHtml(m.name)} — Contrast</div>
-            <div class="setting-desc">Hardware VCP 0x12 contrast level</div>
+            <div class="setting-desc">Hardware VCP 0x12 contrast level (50% default)</div>
           </div>
           <div class="setting-control" style="width:240px;">
             <input type="range" min="0" max="100" value="${m.contrast}" class="slider mon-contrast" data-id="${escapeHtml(m.id)}" />
             <span class="val-num">${m.contrast}%</span>
           </div>
-        </div>`
-        )
+        </div>${sharpRow}${colorRow}`;
+        })
         .join("");
+    }
+
+    // NVIDIA Digital Vibrance
+    const vibSec = document.getElementById("vibrance-section");
+    if (vibSec && state.vibrance) {
+      vibSec.classList.toggle("hidden", !state.vibrance.supported);
+      if (state.vibrance.supported) {
+        const vSl = document.getElementById("set-vib-slider");
+        if (document.activeElement !== vSl) vSl.value = state.vibrance.level;
+        document.getElementById("set-vib-val").textContent = `${state.vibrance.level}%`;
+        document.querySelectorAll("#set-vib-presets .chip").forEach((c) => {
+          c.classList.toggle("active", Number(c.dataset.vib) === state.vibrance.level);
+        });
+      }
+    }
+
+    // Native Windows Power Pass-Through
+    const pwrSec = document.getElementById("power-section");
+    if (pwrSec && state.power) {
+      pwrSec.classList.toggle("hidden", !state.power.supported);
+      if (state.power.supported) {
+        const pSel = document.getElementById("set-power-plan");
+        if (document.activeElement !== pSel) {
+          pSel.innerHTML = state.power.plans
+            .map((pl) => `<option value="${escapeHtml(pl.guid)}" ${pl.active ? "selected" : ""}>${escapeHtml(pl.name)}</option>`)
+            .join("");
+        }
+        const tSel = document.getElementById("set-screen-timeout");
+        if (document.activeElement !== tSel) {
+          const secs = state.power.screen_timeout_sec;
+          const std = [60, 180, 300, 600, 900, 1800, 0];
+          if (!std.includes(secs)) {
+            const label = secs < 60 ? `${secs}s` : `${Math.round(secs / 60)} minutes`;
+            if (!tSel.querySelector(`option[value="${secs}"]`)) {
+              const opt = document.createElement("option");
+              opt.value = String(secs);
+              opt.textContent = label;
+              tSel.appendChild(opt);
+            }
+          }
+          tSel.value = String(secs);
+        }
+      }
     }
 
     if (state.night_light) {
@@ -725,9 +890,19 @@
         ipc("update_config", { patch: { theme: next } });
       };
 
+      document.getElementById("fly-profile-strip").onclick = (e) => {
+        const btn = e.target.closest("[data-fly-prof]");
+        if (!btn) return;
+        const pid = btn.dataset.flyProf;
+        if (state) state.config.active_profile = pid;
+        renderFlyout();
+        ipc("apply_profile", { id: pid });
+      };
+
       const bSlider = document.getElementById("fly-bright-slider");
       bSlider.oninput = (e) => {
         const v = Number(e.target.value);
+        syncSliderFill(bSlider);
         document.getElementById("fly-bright-val").textContent = `${v}%`;
         ipc("set_brightness", { monitor_id: "all", value: v });
       };
@@ -736,6 +911,7 @@
         const delta = e.deltaY < 0 ? 5 : -5;
         const next = Math.max(0, Math.min(100, Number(bSlider.value) + delta));
         bSlider.value = next;
+        syncSliderFill(bSlider);
         document.getElementById("fly-bright-val").textContent = `${next}%`;
         ipc("set_brightness", { monitor_id: "all", value: next });
       }, { passive: false });
@@ -745,6 +921,7 @@
         if (!btn) return;
         const v = Number(btn.dataset.bright);
         bSlider.value = v;
+        syncSliderFill(bSlider);
         document.getElementById("fly-bright-val").textContent = `${v}%`;
         document.querySelectorAll("#fly-bright-presets .chip").forEach((c) => c.classList.toggle("active", c === btn));
         ipc("set_brightness", { monitor_id: "all", value: v });
@@ -795,10 +972,6 @@
         state.mouse.dpi_x = d;
         renderFlyout();
         ipc("set_dpi", { dpi_x: d, dpi_y: d });
-      };
-      document.getElementById("fly-open-companion").onclick = (e) => {
-        const p = e.currentTarget.dataset.path;
-        if (p) ipc("open_app", { path: p });
       };
 
       window.addEventListener("keydown", (e) => {
@@ -871,8 +1044,15 @@
 
       function buildCatalog() {
         const items = [
+          { title: "Profile: Desktop Mode", sub: "65% brightness, 50% vibrance, 1K Hz balanced setup", ic: "display", run: () => ipc("apply_profile", { id: "desktop" }) },
+          { title: "Profile: Competitive Mode", sub: "100% brightness, 70% Digital Vibrance, crisp sharpness, 2K Hz", ic: "crosshair", run: () => ipc("apply_profile", { id: "competitive" }) },
+          { title: "Profile: Cinema Mode", sub: "55% brightness, 5000K Warm, neutral vibrance, pure headphone stereo", ic: "film", run: () => ipc("apply_profile", { id: "cinema" }) },
+          { title: "Profile: Night Mode", sub: "15% brightness, Windows Night Light On, warm OLED comfort", ic: "moon", run: () => ipc("apply_profile", { id: "night" }) },
+          { title: "Reset Hardware & Profiles to Defaults", sub: "Safe neutral brightness, 50% vibrance, Night Light Off", ic: "rotate_ccw", run: () => ipc("reset_defaults") },
+          { title: "Sleep Monitor Now (OLED Standby)", sub: "Put display into instant hardware standby (VCP 0xD6)", ic: "moon", run: () => ipc("sleep_monitors") },
+          { title: "Profiles & Modes", sub: "Switch or customize Desktop, Competitive, Cinema & Night", ic: "layers", run: () => selectTab("profiles") },
           { title: "Audio & Bluetooth LE Audio", sub: "Switch output/input, WH-1000XM6 stereo & mic", ic: "audio", run: () => selectTab("audio") },
-          { title: "Display & OLED Brightness", sub: "DDC/CI brightness, contrast, Night Light & OLED Dim", ic: "display", run: () => selectTab("display") },
+          { title: "Display, Vibrance & Power", sub: "DDC/CI brightness, sharpness, Digital Vibrance, Night Light, Windows Power", ic: "display", run: () => selectTab("display") },
           { title: "Mouse & HID++ 2.0", sub: "DPI, polling rate, LOD, Host/Onboard mode, acceleration", ic: "mouse", run: () => selectTab("mouse") },
           { title: "Game Mode", sub: "Auto-detect games & restore desktop profile on exit", ic: "gamepad", run: () => selectTab("gamemode") },
           { title: "Shortcuts & Keybindings", sub: "Global hotkeys that work in games", ic: "keyboard", run: () => selectTab("keybindings") },
@@ -889,13 +1069,7 @@
           }},
           { title: "Toggle Mouse Acceleration", sub: "Windows Enhance Pointer Precision", ic: "mouse", run: () => ipc("set_pointer_accel", { enabled: !state?.mouse?.enhance_pointer_precision }) },
           { title: "Open Compact Tray Panel", sub: "Switch to floating taskbar widget", ic: "dock", run: () => ipc("switch_to_flyout") },
-          { title: "Rescan Hardware Devices", sub: "Refresh monitors, audio, and USB/HID mice", ic: "refresh", run: () => ipc("refresh") },
-          { title: "Cozy Night Setup", sub: "Enable Night Light + OLED Dim + 20% brightness", ic: "moon", run: () => {
-            ipc("set_brightness", { monitor_id: "all", value: 20 });
-            ipc("set_night_light", { enabled: true });
-            ipc("set_oled_dim", { enabled: true, level: state?.config?.oled_dim_level || 25 });
-            showToast("Cozy Night setup applied");
-          }},
+          { title: "Rescan Hardware Devices", sub: "Refresh monitors, audio, controllers, and mice", ic: "refresh", run: () => ipc("refresh") },
         ];
         return items;
       }
@@ -907,6 +1081,11 @@
         if (bMatch) {
           const val = Math.max(0, Math.min(100, Number(bMatch[1])));
           dyn.push({ title: `Set Display Brightness to ${val}%`, sub: "Hardware DDC/CI", ic: "sun", run: () => { ipc("set_brightness", { monitor_id: "all", value: val }); showToast(`Brightness ${val}%`); } });
+        }
+        const vMatch = low.match(/(?:vib|vibrance|saturation|color)\s+(\d{1,3})/);
+        if (vMatch && state?.vibrance?.supported) {
+          const val = Math.max(0, Math.min(100, Number(vMatch[1])));
+          dyn.push({ title: `Set Digital Vibrance to ${val}%`, sub: "NVIDIA NVAPI", ic: "crosshair", run: () => { ipc("set_vibrance", { level: val }); showToast(`Digital Vibrance ${val}%`); } });
         }
         const dMatch = low.match(/(?:dpi)\s+(\d{3,5})/);
         if (dMatch) {
@@ -986,7 +1165,11 @@
                 intent: {
                   type: "choice",
                   choices: [
-                    "cozy_night",
+                    "profile_desktop",
+                    "profile_competitive",
+                    "profile_cinema",
+                    "profile_night",
+                    "reset_defaults",
                     "game_mode_on",
                     "game_mode_off",
                     "bright_up",
@@ -1008,7 +1191,11 @@
           const data = await resp.json();
           const ans = data?.answers?.intent?.choice || data?.answers?.intent?.value || "none";
           const actions = {
-            cozy_night: () => { ipc("set_brightness", { monitor_id: "all", value: 20 }); ipc("set_night_light", { enabled: true }); ipc("set_oled_dim", { enabled: true, level: 25 }); return "Activated Cozy Night (20% brightness + Night Light + OLED Dim)"; },
+            profile_desktop: () => { ipc("apply_profile", { id: "desktop" }); return "Applied Desktop profile"; },
+            profile_competitive: () => { ipc("apply_profile", { id: "competitive" }); return "Applied Competitive FPS profile"; },
+            profile_cinema: () => { ipc("apply_profile", { id: "cinema" }); return "Applied Cinema profile"; },
+            profile_night: () => { ipc("apply_profile", { id: "night" }); return "Applied Night profile"; },
+            reset_defaults: () => { ipc("reset_defaults"); return "Restored default hardware settings"; },
             game_mode_on: () => { if (!state.game_mode_status.active) ipc("toggle_game_mode"); return "Activated Game Mode"; },
             game_mode_off: () => { if (state.game_mode_status.active) ipc("toggle_game_mode"); return "Exited Game Mode"; },
             bright_up: () => { const v = Math.min(100, (state.monitors[0]?.brightness ?? 50) + 15); ipc("set_brightness", { monitor_id: "all", value: v }); return `Increased brightness to ${v}%`; },
@@ -1181,10 +1368,11 @@
             const next = resolveTheme(state?.config?.theme || "dark") === "dark" ? "light" : "dark";
             if (state) { state.config.theme = next; applyTheme(state.config); renderSettings(); }
             ipc("update_config", { patch: { theme: next } });
-          } else if (e.key === "1") { e.preventDefault(); selectTab("audio"); }
-          else if (e.key === "2") { e.preventDefault(); selectTab("display"); }
-          else if (e.key === "3") { e.preventDefault(); selectTab("mouse"); }
-          else if (e.key === "4") { e.preventDefault(); selectTab("gamemode"); }
+          } else if (e.key === "1") { e.preventDefault(); selectTab("profiles"); }
+          else if (e.key === "2") { e.preventDefault(); selectTab("audio"); }
+          else if (e.key === "3") { e.preventDefault(); selectTab("display"); }
+          else if (e.key === "4") { e.preventDefault(); selectTab("mouse"); }
+          else if (e.key === "5") { e.preventDefault(); selectTab("gamemode"); }
         }
       });
 
@@ -1224,19 +1412,124 @@
         ipc("toggle_mic_mute");
       };
 
+      // Profiles & Reset Defaults
+      function patchActiveProfile(patch) {
+        if (!state?.config?.active_profile) return;
+        const pid = state.config.active_profile;
+        const prof = (state.config.profiles || []).find((p) => p.id === pid);
+        if (prof) Object.assign(prof, patch);
+        ipc("update_profile", { id: pid, patch });
+      }
+      document.getElementById("profiles-grid").onclick = (e) => {
+        const card = e.target.closest("[data-prof-id]");
+        if (!card) return;
+        const pid = card.dataset.profId;
+        state.config.active_profile = pid;
+        renderSettings();
+        ipc("apply_profile", { id: pid });
+      };
+      document.getElementById("pe-bright").oninput = (e) => {
+        const v = Number(e.target.value);
+        syncSliderFill(e.target);
+        document.getElementById("pe-bright-val").textContent = `${v}%`;
+        patchActiveProfile({ brightness: v });
+      };
+      document.getElementById("pe-vib").oninput = (e) => {
+        const v = Number(e.target.value);
+        syncSliderFill(e.target);
+        document.getElementById("pe-vib-val").textContent = `${v}%`;
+        patchActiveProfile({ vibrance: v });
+      };
+      document.getElementById("pe-sharp").onchange = (e) => {
+        patchActiveProfile({ sharpness: e.target.value === "" ? null : Number(e.target.value) });
+      };
+      document.getElementById("pe-color").onchange = (e) => {
+        patchActiveProfile({ color_preset: e.target.value === "" ? null : Number(e.target.value) });
+      };
+      document.getElementById("pe-nl-toggle").onclick = () => {
+        const prof = (state.config.profiles || []).find((p) => p.id === state.config.active_profile);
+        if (!prof) return;
+        const next = !prof.night_light;
+        patchActiveProfile({ night_light: next });
+        renderSettings();
+      };
+      document.getElementById("pe-dim-toggle").onclick = () => {
+        const prof = (state.config.profiles || []).find((p) => p.id === state.config.active_profile);
+        if (!prof) return;
+        const next = !prof.oled_dim;
+        patchActiveProfile({ oled_dim: next });
+        renderSettings();
+      };
+      document.getElementById("pe-dpi").onchange = (e) => {
+        patchActiveProfile({ mouse_dpi: e.target.value === "" ? null : Number(e.target.value) });
+      };
+      document.getElementById("pe-hz").onchange = (e) => {
+        patchActiveProfile({ mouse_polling_hz: e.target.value === "" ? null : Number(e.target.value) });
+      };
+      document.getElementById("pe-audio").onchange = (e) => {
+        patchActiveProfile({ audio_mode: e.target.value });
+      };
+      document.getElementById("pe-power").onchange = (e) => {
+        patchActiveProfile({ power_plan_guid: e.target.value || null });
+      };
+      ["btn-reset-defaults", "btn-display-reset", "btn-general-reset"].forEach((id) => {
+        const b = document.getElementById(id);
+        if (b) b.onclick = () => ipc("reset_defaults");
+      });
+
       // Display
       document.getElementById("set-monitors-list").addEventListener("input", (e) => {
         const t = e.target;
         if (t.classList.contains("mon-bright")) {
           const v = Number(t.value);
+          syncSliderFill(t);
           t.nextElementSibling.textContent = `${v}%`;
           ipc("set_brightness", { monitor_id: t.dataset.id, value: v });
         } else if (t.classList.contains("mon-contrast")) {
           const v = Number(t.value);
+          syncSliderFill(t);
           t.nextElementSibling.textContent = `${v}%`;
           ipc("set_contrast", { monitor_id: t.dataset.id, value: v });
+        } else if (t.classList.contains("mon-sharp")) {
+          const v = Number(t.value);
+          syncSliderFill(t);
+          t.nextElementSibling.textContent = `${v}`;
+          ipc("set_sharpness", { monitor_id: t.dataset.id, value: v });
         }
       });
+      document.getElementById("set-monitors-list").addEventListener("click", (e) => {
+        const btn = e.target.closest(".mon-color-seg button[data-cp]");
+        if (!btn) return;
+        const seg = btn.closest(".mon-color-seg");
+        const cp = Number(btn.dataset.cp);
+        seg.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
+        ipc("set_color_preset", { monitor_id: seg.dataset.id, preset: cp });
+      });
+      const vibSl = document.getElementById("set-vib-slider");
+      vibSl.oninput = (e) => {
+        const v = Number(e.target.value);
+        syncSliderFill(vibSl);
+        document.getElementById("set-vib-val").textContent = `${v}%`;
+        ipc("set_vibrance", { level: v });
+      };
+      document.getElementById("set-vib-presets").onclick = (e) => {
+        const btn = e.target.closest("[data-vib]");
+        if (!btn) return;
+        const v = Number(btn.dataset.vib);
+        vibSl.value = v;
+        syncSliderFill(vibSl);
+        document.getElementById("set-vib-val").textContent = `${v}%`;
+        document.querySelectorAll("#set-vib-presets .chip").forEach((c) => c.classList.toggle("active", c === btn));
+        ipc("set_vibrance", { level: v });
+      };
+      document.getElementById("set-power-plan").onchange = (e) => {
+        ipc("set_power_plan", { guid: e.target.value });
+      };
+      document.getElementById("set-screen-timeout").onchange = (e) => {
+        ipc("set_screen_timeout", { seconds: Number(e.target.value) });
+      };
+      document.getElementById("btn-sleep-monitor").onclick = () => ipc("sleep_monitors");
+      document.getElementById("btn-open-power").onclick = () => ipc("open_uri", { uri: "ms-settings:powersleep" });
       document.getElementById("set-nl-toggle").onclick = () => {
         const next = !state.night_light.enabled;
         state.night_light.enabled = next;

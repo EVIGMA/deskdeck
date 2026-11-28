@@ -27,6 +27,9 @@ pub struct MonitorInfo {
     pub max_brightness: u32,
     pub contrast: u32,
     pub max_contrast: u32,
+    pub sharpness: Option<u32>,
+    pub max_sharpness: u32,
+    pub color_preset: Option<u32>,
     pub ddc_supported: bool,
 }
 
@@ -64,6 +67,10 @@ impl MonitorController {
                                 m.brightness = value.min(m.max_brightness);
                             } else if vcp_code == 0x12 {
                                 m.contrast = value.min(m.max_contrast);
+                            } else if vcp_code == 0x87 {
+                                m.sharpness = Some(value.min(m.max_sharpness));
+                            } else if vcp_code == 0x14 {
+                                m.color_preset = Some(value);
                             }
                         }
                     }
@@ -124,6 +131,42 @@ impl MonitorController {
             p.insert((monitor_id.to_string(), 0x12), clamped);
         }
         clamped
+    }
+
+    pub fn set_sharpness(&self, monitor_id: &str, value: u32) -> u32 {
+        let mut clamped = value;
+        if let Ok(mut list) = self.cached_monitors.lock() {
+            for m in list.iter_mut() {
+                if m.id == monitor_id || monitor_id == "all" {
+                    let cap = m.max_sharpness.max(10);
+                    clamped = value.min(cap);
+                    m.sharpness = Some(clamped);
+                }
+            }
+        }
+        if let Ok(mut p) = self.pending_writes.lock() {
+            p.insert((monitor_id.to_string(), 0x87), clamped);
+        }
+        clamped
+    }
+
+    pub fn set_color_preset(&self, monitor_id: &str, preset: u32) {
+        if let Ok(mut list) = self.cached_monitors.lock() {
+            for m in list.iter_mut() {
+                if m.id == monitor_id || monitor_id == "all" {
+                    m.color_preset = Some(preset);
+                }
+            }
+        }
+        if let Ok(mut p) = self.pending_writes.lock() {
+            p.insert((monitor_id.to_string(), 0x14), preset);
+        }
+    }
+
+    pub fn sleep_monitors(&self) {
+        if let Ok(mut p) = self.pending_writes.lock() {
+            p.insert(("all".to_string(), 0xD6), 4); // VCP 0xD6 = 4 (DPM Standby)
+        }
     }
 
     pub fn step_brightness_all(&self, delta: i32) -> u32 {
@@ -255,6 +298,27 @@ unsafe extern "system" fn enum_proc(
                     Some(&mut max_c),
                 );
 
+                let mut cur_s = 0u32;
+                let mut max_s = 10u32;
+                let s_ok = GetVCPFeatureAndVCPFeatureReply(
+                    pm.hPhysicalMonitor,
+                    0x87,
+                    None,
+                    &mut cur_s,
+                    Some(&mut max_s),
+                ) != 0
+                    && max_s > 0;
+
+                let mut cur_cp = 0u32;
+                let mut max_cp = 0u32;
+                let cp_ok = GetVCPFeatureAndVCPFeatureReply(
+                    pm.hPhysicalMonitor,
+                    0x14,
+                    None,
+                    &mut cur_cp,
+                    Some(&mut max_cp),
+                ) != 0;
+
                 let id = format!("{}_{}", gdi_name, idx);
                 ctx.results.push(MonitorInfo {
                     id,
@@ -265,6 +329,9 @@ unsafe extern "system" fn enum_proc(
                     max_brightness: 100,
                     contrast: if max_c > 0 { (cur_c * 100) / max_c } else { cur_c },
                     max_contrast: 100,
+                    sharpness: if s_ok { Some(cur_s) } else { None },
+                    max_sharpness: if s_ok { max_s } else { 10 },
+                    color_preset: if cp_ok { Some(cur_cp) } else { None },
                     ddc_supported: b_ok,
                 });
             }
