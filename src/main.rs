@@ -7,6 +7,7 @@ mod monitor;
 mod mouse;
 mod overlay;
 mod startup;
+mod tray;
 
 use config::AppConfig;
 use global_hotkey::GlobalHotKeyEvent;
@@ -21,17 +22,17 @@ use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::WindowExtWindows;
 use tao::window::{Window, WindowBuilder};
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, RECT};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
     INFINITE,
 };
+use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowLongW, IsChild, SetForegroundWindow, SetWindowLongW,
     SetWindowPos, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, HWND_TOPMOST, SPI_GETWORKAREA,
@@ -45,10 +46,10 @@ const CSS_BUNDLE: &str = include_str!("../ui/style.css");
 const JS_BUNDLE: &str = include_str!("../ui/app.js");
 
 #[derive(Debug)]
-enum UserEvent {
+pub enum UserEvent {
     Ipc(String),
     TrayClick,
-    ShowFlyout,
+    ShowMain,
     MenuAction(String),
     Hotkey(u32),
 }
@@ -72,54 +73,6 @@ fn build_html(mode: &str) -> String {
         .replace("/*__INLINE_JS__*/", &injected_js)
 }
 
-fn generate_tray_icon() -> Icon {
-    // Crisp 32x32 minimal OLED blue rounded-square DeskDeck glyph
-    let size = 32usize;
-    let mut rgba = vec![0u8; size * size * 4];
-    for y in 0..size {
-        for x in 0..size {
-            let idx = (y * size + x) * 4;
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
-            // Rounded square SDF (radius 7)
-            let qx = (fx - 16.0).abs() - 7.5;
-            let qy = (fy - 16.0).abs() - 7.5;
-            let dist = (qx.max(0.0).hypot(qy.max(0.0))) + qx.max(qy).min(0.0) - 6.5;
-
-            if dist <= 0.5 {
-                let aa = (0.5 - dist).clamp(0.0, 1.0);
-                // Gradient dark slate-blue -> accent blue
-                let t = (fx + fy) / 64.0;
-                let mut r = (24.0 + t * 38.0) as u8;
-                let mut g = (76.0 + t * 62.0) as u8;
-                let mut b = (195.0 + t * 48.0) as u8;
-
-                // Two crisp white horizontal slider tracks inside
-                let track1 = (fy - 12.0).abs() < 1.3 && fx > 7.5 && fx < 24.5;
-                let knob1 = (fx - 20.0).hypot(fy - 12.0) < 2.9;
-                let track2 = (fy - 20.0).abs() < 1.3 && fx > 7.5 && fx < 24.5;
-                let knob2 = (fx - 12.0).hypot(fy - 20.0) < 2.9;
-
-                if knob1 || knob2 {
-                    r = 255;
-                    g = 255;
-                    b = 255;
-                } else if track1 || track2 {
-                    r = 210;
-                    g = 228;
-                    b = 255;
-                }
-
-                rgba[idx] = r;
-                rgba[idx + 1] = g;
-                rgba[idx + 2] = b;
-                rgba[idx + 3] = (aa * 255.0) as u8;
-            }
-        }
-    }
-    Icon::from_rgba(rgba, size as u32, size as u32).expect("valid tray icon")
-}
-
 fn style_win11_window(window: &Window, dark: bool, skip_taskbar: bool) {
     let hwnd = HWND(window.hwnd() as *mut _);
     unsafe {
@@ -137,6 +90,15 @@ fn style_win11_window(window: &Window, dark: bool, skip_taskbar: bool) {
             &round as *const u32 as *const _,
             4,
         );
+        // Subtle native Win11 DWM drop shadow on frameless windows
+        let margins = MARGINS {
+            cxLeftWidth: 1,
+            cxRightWidth: 1,
+            cyTopHeight: 1,
+            cyBottomHeight: 1,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+
         if skip_taskbar {
             let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
             SetWindowLongW(hwnd, GWL_EXSTYLE, ex | (WS_EX_TOOLWINDOW.0 as i32));
@@ -144,7 +106,7 @@ fn style_win11_window(window: &Window, dark: bool, skip_taskbar: bool) {
     }
 }
 
-fn position_flyout_bottom_right(window: &Window, logical_w: f64, logical_h: f64) {
+fn get_work_area(window: &Window) -> (f64, f64, f64, f64) {
     let scale = window.scale_factor();
     let mut work = RECT::default();
     unsafe {
@@ -155,11 +117,26 @@ fn position_flyout_bottom_right(window: &Window, logical_w: f64, logical_h: f64)
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         );
     }
-    let work_right = work.right as f64 / scale;
-    let work_bottom = work.bottom as f64 / scale;
+    (
+        work.left as f64 / scale,
+        work.top as f64 / scale,
+        work.right as f64 / scale,
+        work.bottom as f64 / scale,
+    )
+}
+
+fn position_flyout_bottom_right(window: &Window, logical_w: f64, logical_h: f64) {
+    let (_, _, work_right, work_bottom) = get_work_area(window);
     let margin = 12.0;
     let x = (work_right - logical_w - margin).max(8.0);
     let y = (work_bottom - logical_h - margin).max(8.0);
+    window.set_outer_position(LogicalPosition::new(x, y));
+}
+
+fn center_window_on_work_area(window: &Window, logical_w: f64, logical_h: f64) {
+    let (wl, wt, wr, wb) = get_work_area(window);
+    let x = wl + ((wr - wl - logical_w) / 2.0).max(0.0);
+    let y = wt + ((wb - wt - logical_h) / 2.0).max(0.0);
     window.set_outer_position(LogicalPosition::new(x, y));
 }
 
@@ -185,7 +162,7 @@ fn spawn_wake_listener(proxy: EventLoopProxy<UserEvent>) {
         if let Ok(ev) = CreateEventW(None, false, false, PCWSTR(wake_name.as_ptr())) {
             loop {
                 if WaitForSingleObject(ev, INFINITE).0 == 0 {
-                    let _ = proxy.send_event(UserEvent::ShowFlyout);
+                    let _ = proxy.send_event(UserEvent::ShowMain);
                 }
             }
         }
@@ -259,11 +236,28 @@ fn push_toast(settings_wv: &WebView, msg: &str) {
 }
 
 fn main() {
+    // Allow exporting icon file via `--write-ico <path>` for crisp Desktop/Start Menu shortcuts
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 3 && args[1] == "--write-ico" {
+        let _ = tray::write_ico_file(std::path::Path::new(&args[2]));
+        return;
+    }
+
     if !ensure_single_instance() {
         return;
     }
 
-    let start_minimized = std::env::args().any(|a| a == "--minimized");
+    let start_minimized = args.iter().any(|a| a == "--minimized");
+
+    // Ensure icon exists next to executable for shortcuts
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let ico_path = dir.join("deskdeck.ico");
+            if !ico_path.exists() {
+                let _ = tray::write_ico_file(&ico_path);
+            }
+        }
+    }
 
     overlay::init_overlays();
     let mut cfg = AppConfig::load();
@@ -279,24 +273,7 @@ fn main() {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy: EventLoopProxy<UserEvent> = event_loop.create_proxy();
     spawn_wake_listener(proxy.clone());
-
-    // Forward tray clicks (trigger on Down so clicks inside Windows 11 overflow tray work reliably)
-    let p_tray = proxy.clone();
-    TrayIconEvent::set_event_handler(Some(move |ev| {
-        if let TrayIconEvent::Click {
-            button: MouseButton::Left,
-            button_state: MouseButtonState::Down,
-            ..
-        } = ev
-        {
-            let _ = p_tray.send_event(UserEvent::TrayClick);
-        }
-    }));
-
-    let p_menu = proxy.clone();
-    MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
-        let _ = p_menu.send_event(UserEvent::MenuAction(ev.id.0));
-    }));
+    tray::init_tray(proxy.clone());
 
     let p_hk = proxy.clone();
     GlobalHotKeyEvent::set_event_handler(Some(move |ev: GlobalHotKeyEvent| {
@@ -304,44 +281,6 @@ fn main() {
             let _ = p_hk.send_event(UserEvent::Hotkey(ev.id));
         }
     }));
-
-    // Build Tray Menu (TrayIcon is created in StartCause::Init once the message loop is live)
-    let build_tray = || -> Option<TrayIcon> {
-        let tray_menu = Menu::new();
-        let mi_flyout = MenuItem::with_id("open_flyout", "Open Quick Panel", true, None);
-        let mi_settings = MenuItem::with_id("open_settings", "Settings...", true, None);
-        let mi_dim = MenuItem::with_id("toggle_dim", "Toggle OLED Extra Dim", true, None);
-        let mi_mic = MenuItem::with_id("toggle_mic", "Toggle Mic Mute", true, None);
-        let mi_ghub = MenuItem::with_id("open_ghub", "Open Logitech G HUB", true, None);
-        let mi_quit = MenuItem::with_id("quit", "Quit DeskDeck", true, None);
-        let _ = tray_menu.append_items(&[
-            &mi_flyout,
-            &mi_settings,
-            &PredefinedMenuItem::separator(),
-            &mi_dim,
-            &mi_mic,
-            &mi_ghub,
-            &PredefinedMenuItem::separator(),
-            &mi_quit,
-        ]);
-
-        let icon = generate_tray_icon();
-        match TrayIconBuilder::new()
-            .with_id("deskdeck-tray")
-            .with_tooltip("DeskDeck — OLED · WH-1000XM6 · G Pro X2C")
-            .with_icon(icon)
-            .with_menu(Box::new(tray_menu))
-            .with_menu_on_left_click(false)
-            .build()
-        {
-            Ok(t) => Some(t),
-            Err(e) => {
-                eprintln!("Tray icon warning: {}", e);
-                None
-            }
-        }
-    };
-    let mut _tray_icon: Option<TrayIcon> = None;
 
     // Store WebView2 user data cleanly in %APPDATA%\DeskDeck\webview
     let web_data_dir = AppConfig::config_path()
@@ -351,11 +290,11 @@ fn main() {
     let _ = std::fs::create_dir_all(&web_data_dir);
     let mut web_ctx = WebContext::new(Some(web_data_dir));
 
-    // 1. Flyout Window (Frameless taskbar popup widget)
+    // 1. Compact Tray Flyout Widget
     let flyout_w = 368.0;
     let flyout_h = 432.0;
     let flyout_win = WindowBuilder::new()
-        .with_title("DeskDeck")
+        .with_title("DeskDeck Quick Panel")
         .with_inner_size(LogicalSize::new(flyout_w, flyout_h))
         .with_resizable(false)
         .with_decorations(false)
@@ -375,15 +314,19 @@ fn main() {
         .build(&flyout_win)
         .expect("Failed to build flyout WebView");
 
-    // 2. Settings Window (Full Antigravity-style Settings modal)
+    // 2. Unminimized Main Window (Antigravity-style frameless OLED window)
+    let main_w = 900.0;
+    let main_h = 620.0;
     let settings_win = WindowBuilder::new()
-        .with_title("DeskDeck Settings")
-        .with_inner_size(LogicalSize::new(860.0, 610.0))
+        .with_title("DeskDeck")
+        .with_inner_size(LogicalSize::new(main_w, main_h))
         .with_min_inner_size(LogicalSize::new(720.0, 500.0))
+        .with_decorations(false)
         .with_visible(false)
         .build(&event_loop)
-        .expect("Failed to build settings window");
+        .expect("Failed to build main window");
     style_win11_window(&settings_win, cfg.theme != "light", false);
+    center_window_on_work_area(&settings_win, main_w, main_h);
 
     let p_ipc2 = proxy.clone();
     let settings_wv = WebViewBuilder::with_web_context(&mut web_ctx)
@@ -392,7 +335,7 @@ fn main() {
             let _ = p_ipc2.send_event(UserEvent::Ipc(req.body().to_string()));
         })
         .build(&settings_win)
-        .expect("Failed to build settings WebView");
+        .expect("Failed to build main WebView");
 
     let flyout_id = flyout_win.id();
     let settings_id = settings_win.id();
@@ -416,6 +359,23 @@ fn main() {
         let _ = flyout_wv.focus();
         *flyout_visible = true;
         *last_show = Instant::now();
+    };
+
+    let show_main = move |flyout_win: &Window,
+                          settings_win: &Window,
+                          flyout_wv: &WebView,
+                          settings_wv: &WebView,
+                          flyout_visible: &mut bool,
+                          cfg: &AppConfig,
+                          mon_ctrl: &MonitorController,
+                          hk_errors: &HashMap<String, String>| {
+        flyout_win.set_visible(false);
+        *flyout_visible = false;
+        push_state(flyout_wv, settings_wv, cfg, mon_ctrl, hk_errors, true);
+        settings_win.set_visible(true);
+        bring_window_to_front(settings_win, false);
+        settings_win.set_focus();
+        let _ = settings_wv.focus();
     };
 
     let toggle_flyout = move |flyout_win: &Window,
@@ -449,16 +409,13 @@ fn main() {
 
         match event {
             Event::NewEvents(StartCause::Init) => {
-                if _tray_icon.is_none() {
-                    _tray_icon = build_tray();
-                }
                 if !start_minimized {
-                    show_flyout(
+                    show_main(
                         &flyout_win,
+                        &settings_win,
                         &flyout_wv,
                         &settings_wv,
                         &mut flyout_visible,
-                        &mut last_flyout_show,
                         &cfg,
                         &mon_ctrl,
                         &hk_errors,
@@ -475,7 +432,6 @@ fn main() {
                     }
                 }
                 WindowEvent::Focused(false) if window_id == flyout_id => {
-                    // Ignore focus transfer into WebView2 child HWND or immediately after opening
                     if flyout_visible
                         && last_flyout_show.elapsed() > Duration::from_millis(450)
                         && !is_window_or_child_foreground(&flyout_win)
@@ -487,13 +443,13 @@ fn main() {
                 }
                 _ => {}
             },
-            Event::UserEvent(UserEvent::ShowFlyout) => {
-                show_flyout(
+            Event::UserEvent(UserEvent::ShowMain) => {
+                show_main(
                     &flyout_win,
+                    &settings_win,
                     &flyout_wv,
                     &settings_wv,
                     &mut flyout_visible,
-                    &mut last_flyout_show,
                     &cfg,
                     &mon_ctrl,
                     &hk_errors,
@@ -526,17 +482,27 @@ fn main() {
                     );
                 }
                 "open_settings" => {
-                    push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, true);
-                    settings_win.set_visible(true);
-                    bring_window_to_front(&settings_win, false);
-                    settings_win.set_focus();
+                    show_main(
+                        &flyout_win,
+                        &settings_win,
+                        &flyout_wv,
+                        &settings_wv,
+                        &mut flyout_visible,
+                        &cfg,
+                        &mon_ctrl,
+                        &hk_errors,
+                    );
                 }
                 "toggle_dim" => {
                     cfg.oled_dim_enabled = !cfg.oled_dim_enabled;
                     let _ = cfg.save();
                     overlay::set_oled_dim(cfg.oled_dim_enabled, cfg.oled_dim_level);
                     if cfg.show_osd {
-                        overlay::show_osd(if cfg.oled_dim_enabled { "OLED Dim  On" } else { "OLED Dim  Off" });
+                        overlay::show_osd(if cfg.oled_dim_enabled {
+                            "OLED Dim  On"
+                        } else {
+                            "OLED Dim  Off"
+                        });
                     }
                     push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, false);
                 }
@@ -555,6 +521,7 @@ fn main() {
                 }
                 "quit" => {
                     overlay::set_oled_dim(false, 0);
+                    tray::remove_tray();
                     *control_flow = ControlFlow::Exit;
                 }
                 _ => {}
@@ -654,13 +621,39 @@ fn main() {
                             flyout_win.set_visible(false);
                             flyout_visible = false;
                         }
+                        "hide_settings" => {
+                            settings_win.set_visible(false);
+                        }
+                        "drag_settings" => {
+                            let _ = settings_win.drag_window();
+                        }
+                        "toggle_max_settings" => {
+                            settings_win.set_maximized(!settings_win.is_maximized());
+                        }
+                        "switch_to_flyout" => {
+                            settings_win.set_visible(false);
+                            show_flyout(
+                                &flyout_win,
+                                &flyout_wv,
+                                &settings_wv,
+                                &mut flyout_visible,
+                                &mut last_flyout_show,
+                                &cfg,
+                                &mon_ctrl,
+                                &hk_errors,
+                            );
+                        }
                         "open_settings" => {
-                            flyout_win.set_visible(false);
-                            flyout_visible = false;
-                            push_state(&flyout_wv, &settings_wv, &cfg, &mon_ctrl, &hk_errors, true);
-                            settings_win.set_visible(true);
-                            bring_window_to_front(&settings_win, false);
-                            settings_win.set_focus();
+                            show_main(
+                                &flyout_win,
+                                &settings_win,
+                                &flyout_wv,
+                                &settings_wv,
+                                &mut flyout_visible,
+                                &cfg,
+                                &mon_ctrl,
+                                &hk_errors,
+                            );
                         }
                         "set_brightness" => {
                             let id = v.get("monitor_id").and_then(|s| s.as_str()).unwrap_or("all");
@@ -831,6 +824,7 @@ fn main() {
                         }
                         "quit" => {
                             overlay::set_oled_dim(false, 0);
+                            tray::remove_tray();
                             *control_flow = ControlFlow::Exit;
                         }
                         _ => {}

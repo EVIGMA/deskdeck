@@ -391,6 +391,17 @@
     } else {
       document.getElementById("settings-root").classList.remove("hidden");
 
+      // Custom Antigravity-style frameless titlebar drag & window controls
+      const dragBar = document.getElementById("titlebar-drag");
+      dragBar.addEventListener("mousedown", (e) => {
+        if (e.button === 0) ipc("drag_settings");
+      });
+      dragBar.addEventListener("dblclick", () => ipc("toggle_max_settings"));
+      document.getElementById("btn-win-flyout").onclick = () => ipc("switch_to_flyout");
+      document.getElementById("btn-win-min").onclick = () => ipc("hide_settings");
+      document.getElementById("btn-win-max").onclick = () => ipc("toggle_max_settings");
+      document.getElementById("btn-win-close").onclick = () => ipc("hide_settings");
+
       // Sidebar navigation
       document.querySelectorAll(".nav-item").forEach((btn) => {
         btn.onclick = () => {
