@@ -30,7 +30,7 @@ use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
-use tao::window::{Window, WindowBuilder};
+use tao::window::{Icon, Window, WindowBuilder};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, RECT};
 use windows::Win32::Graphics::Dwm::{
@@ -1069,6 +1069,7 @@ fn main() {
     let mut web_ctx = WebContext::new(Some(web_data_dir));
 
     // 1. Compact Tray Flyout Widget
+    let app_icon = Icon::from_rgba(tray::generate_icon_rgba(64), 64, 64).ok();
     let flyout_w = 392.0;
     let flyout_h = 422.0;
     let bg_rgba = if cfg.theme == "light" {
@@ -1078,6 +1079,7 @@ fn main() {
     };
     let flyout_win = WindowBuilder::new()
         .with_title("DeskDeck Quick Panel")
+        .with_window_icon(app_icon.clone())
         .with_inner_size(LogicalSize::new(flyout_w, flyout_h))
         .with_resizable(false)
         .with_decorations(false)
@@ -1104,6 +1106,7 @@ fn main() {
     let main_h = 700.0;
     let settings_win = WindowBuilder::new()
         .with_title("DeskDeck")
+        .with_window_icon(app_icon)
         .with_inner_size(LogicalSize::new(main_w, main_h))
         .with_min_inner_size(LogicalSize::new(820.0, 540.0))
         .with_decorations(false)

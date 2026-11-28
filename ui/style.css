@@ -477,15 +477,15 @@ select.select {
   color: var(--fg);
 }
 .brand-mark {
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   border-radius: 6px;
-  background: var(--control-bg);
-  border: 1px solid var(--border-strong);
+  background: #f5f6f9;
+  border: 1px solid rgba(0, 0, 0, 0.1);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--fg);
+  color: #111216;
 }
 
 /* ======================== FLYOUT WIDGET MODE ======================== */
