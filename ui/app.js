@@ -4,9 +4,11 @@
   let state = null;
   let recordingAction = null;
   let toastTimer = null;
+  let lastAppliedTheme = null;
 
   const HOTKEY_META = [
     { key: "toggle_flyout", title: "Toggle Quick Panel", desc: "Open or hide the taskbar flyout widget" },
+    { key: "toggle_game_mode", title: "Toggle Game Mode", desc: "Switch between your Gaming and Desktop hardware profiles" },
     { key: "brightness_up", title: "Brightness Up", desc: "Increase display brightness by step" },
     { key: "brightness_down", title: "Brightness Down", desc: "Decrease display brightness by step" },
     { key: "toggle_oled_dim", title: "Toggle OLED Extra Dim", desc: "Turn late-night black dimming overlay on or off" },
@@ -16,11 +18,9 @@
   ];
 
   function renderIconSvg(name) {
-    const g = ICONS[name];
-    if (!g || !g.d) return "";
-    const upm = g.upm || 960;
-    const asc = g.asc || 960;
-    return `<svg viewBox="0 0 ${upm} ${upm}" aria-hidden="true"><g transform="translate(0,${asc}) scale(1,-1)"><path d="${g.d}"/></g></svg>`;
+    const inner = ICONS[name];
+    if (!inner) return "";
+    return `<svg viewBox="0 0 24 24" aria-hidden="true">${inner}</svg>`;
   }
 
   function hydrateIcons(root = document) {
@@ -62,20 +62,34 @@
     return pref === "light" ? "light" : "dark";
   }
 
+  // Zero-lag 1-frame theme swap (suppresses CSS transitions during flip)
   function applyTheme(cfg) {
     const resolved = resolveTheme(cfg.theme);
+    const themeChanged = lastAppliedTheme !== null && lastAppliedTheme !== resolved;
+    if (themeChanged) {
+      document.documentElement.classList.add("no-transitions");
+    }
     document.documentElement.setAttribute("data-theme", resolved);
     document.documentElement.setAttribute("data-contrast", cfg.contrast || "default");
     if (cfg.accent && /^#[0-9A-Fa-f]{6}$/.test(cfg.accent)) {
       document.documentElement.style.setProperty("--accent", cfg.accent);
+      const prev = document.getElementById("accent-preview");
+      if (prev) prev.style.background = cfg.accent;
     }
     const themeIc = document.getElementById("fly-theme-ic");
     if (themeIc) setIcon(themeIc, resolved === "dark" ? "sun" : "moon");
+
+    if (themeChanged) {
+      void document.documentElement.offsetHeight;
+      requestAnimationFrame(() => document.documentElement.classList.remove("no-transitions"));
+    }
+    lastAppliedTheme = resolved;
   }
 
   function renderAll(newState) {
     state = newState;
     applyTheme(state.config);
+    document.documentElement.setAttribute("data-maximized", state.maximized ? "true" : "false");
     if (MODE === "flyout") {
       renderFlyout();
     } else {
@@ -89,6 +103,15 @@
     const cfg = state.config;
     const aud = state.audio;
     const mouse = state.mouse;
+    const gms = state.game_mode_status;
+
+    const gmBtn = document.getElementById("btn-flyout-game");
+    gmBtn.classList.toggle("active", gms.active);
+    document.getElementById("fly-game-label").textContent = gms.active
+      ? gms.detected_game && gms.detected_game !== "Manual"
+        ? gms.detected_game
+        : "Game On"
+      : "Game";
 
     document.getElementById("fly-mon-name").textContent = mon ? mon.name : "Display";
     const bright = mon ? mon.brightness : 50;
@@ -117,7 +140,7 @@
     const vSlider = document.getElementById("fly-vol-slider");
     if (document.activeElement !== vSlider) vSlider.value = aud.master_volume;
     document.getElementById("fly-vol-val").textContent = aud.master_muted ? "Muted" : `${aud.master_volume}%`;
-    document.getElementById("fly-vol-mute").style.color = aud.master_muted ? "var(--danger)" : "";
+    document.getElementById("fly-vol-mute").style.color = aud.master_muted ? "var(--dot-danger)" : "";
     setIcon(document.getElementById("fly-vol-ic"), aud.master_muted ? "vol_off" : "vol_up");
 
     const outSel = document.getElementById("fly-output-select");
@@ -133,17 +156,17 @@
     setIcon(document.getElementById("fly-mic-ic"), aud.mic_muted ? "mic_off" : "mic");
     document.getElementById("fly-mic-label").textContent = aud.mic_muted ? "Muted" : "Live";
 
-    // Mouse (Plug-and-Play)
+    // Mouse
     document.getElementById("fly-mouse-name").textContent = mouse.name || "Mouse";
     const batEl = document.getElementById("fly-mouse-bat");
     if (mouse.connected && mouse.battery_pct !== null) {
-      batEl.textContent = `${mouse.battery_pct}%${mouse.charging ? " ⚡" : ""}`;
+      batEl.innerHTML = `<span class="dot"></span>${mouse.battery_pct}%${mouse.charging ? " ⚡" : ""}`;
       batEl.className = "badge " + (mouse.battery_pct > 25 ? "ok" : "warn");
     } else if (mouse.connected) {
-      batEl.textContent = mouse.brand || "USB";
+      batEl.innerHTML = `<span class="dot"></span>${escapeHtml(mouse.brand || "USB")}`;
       batEl.className = "badge accent";
     } else {
-      batEl.textContent = "Offline";
+      batEl.innerHTML = `<span class="dot"></span>Offline`;
       batEl.className = "badge";
     }
 
@@ -175,8 +198,12 @@
     const aud = state.audio;
     const xm6 = aud.xm6;
     const mouse = state.mouse;
+    const gm = cfg.game_mode;
+    const gms = state.game_mode_status;
 
-    // Titlebar live device summary
+    setIcon(document.getElementById("win-max-ic"), state.maximized ? "restore" : "maximize");
+    document.getElementById("nav-gm-dot").classList.toggle("hidden", !gms.active);
+
     const parts = [];
     if (state.monitors[0]) parts.push(state.monitors[0].name);
     if (xm6.detected) parts.push(xm6.device_name);
@@ -186,34 +213,35 @@
     // --- Audio ---
     document.getElementById("set-bt-section-title").textContent = xm6.detected
       ? `${xm6.device_name} · Bluetooth LE Audio`
-      : "Bluetooth LE Audio & Headset";
+      : "Bluetooth LE Audio";
 
     const modeEl = document.getElementById("set-xm6-mode");
-    modeEl.textContent = xm6.mode_label;
+    modeEl.innerHTML = `<span class="dot"></span>${escapeHtml(xm6.mode_label)}`;
     modeEl.className = "badge " + (xm6.device_supports_le_audio ? "ok" : xm6.is_mic_safe_stereo ? "accent" : "warn");
 
     const pcEl = document.getElementById("set-xm6-pc-ready");
-    pcEl.textContent = xm6.pc_le_audio_driver_ready && xm6.windows_le_audio_enabled ? "Ready" : "Check Drivers";
-    pcEl.className = "badge " + (xm6.pc_le_audio_driver_ready && xm6.windows_le_audio_enabled ? "ok" : "warn");
+    const pcOk = xm6.pc_le_audio_driver_ready && xm6.windows_le_audio_enabled;
+    pcEl.innerHTML = `<span class="dot"></span>${pcOk ? "Ready" : "Check Drivers"}`;
+    pcEl.className = "badge " + (pcOk ? "ok" : "warn");
 
     const devEl = document.getElementById("set-xm6-dev-le");
-    devEl.textContent = xm6.device_supports_le_audio ? "LE Audio Active" : "Classic Only (Re-pair needed)";
+    devEl.innerHTML = `<span class="dot"></span>${xm6.device_supports_le_audio ? "LE Audio Active" : "Classic Only"}`;
     devEl.className = "badge " + (xm6.device_supports_le_audio ? "ok" : "warn");
 
     const hfEl = document.getElementById("set-xm6-hf-badge");
     const hfBtn = document.getElementById("btn-toggle-hf");
     if (xm6.hands_free_state === "disabled") {
-      hfEl.textContent = "Disabled";
+      hfEl.innerHTML = `<span class="dot"></span>Disabled`;
       hfEl.className = "badge accent";
       hfBtn.textContent = "Enable Mic";
       hfBtn.disabled = false;
     } else if (xm6.hands_free_state === "enabled") {
-      hfEl.textContent = "Enabled";
+      hfEl.innerHTML = `<span class="dot"></span>Enabled`;
       hfEl.className = "badge warn";
       hfBtn.textContent = "Disable Mic";
       hfBtn.disabled = false;
     } else {
-      hfEl.textContent = "Not Present";
+      hfEl.innerHTML = `<span class="dot"></span>Not Present`;
       hfEl.className = "badge";
       hfBtn.disabled = true;
     }
@@ -283,33 +311,46 @@
       b.classList.toggle("active", Number(b.dataset.step) === cfg.brightness_step);
     });
 
-    const ttDesc = document.getElementById("twinkle-desc");
-    const ttBtn = document.getElementById("btn-stop-twinkle");
-    if (state.twinkle_tray_running) {
-      ttDesc.textContent = "Currently running (~335 MB RAM). Close it so DeskDeck handles your brightness.";
-      ttBtn.classList.remove("hidden");
+    // Universal Overlapping Utilities (only shown when actually detected!)
+    const ovSec = document.getElementById("overlapping-apps-section");
+    const ovList = document.getElementById("set-overlapping-list");
+    if (state.overlapping_apps && state.overlapping_apps.length) {
+      ovSec.classList.remove("hidden");
+      ovList.innerHTML = state.overlapping_apps
+        .map(
+          (a) => `
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">${escapeHtml(a.name)} is running</div>
+            <div class="setting-desc">${escapeHtml(a.category)} utility — DeskDeck handles this natively so you can close or uninstall it</div>
+          </div>
+          <div class="setting-control">
+            <button class="btn sm" data-stop-exe="${escapeHtml(a.exe)}" data-stop-name="${escapeHtml(a.name)}">Close ${escapeHtml(a.name)}</button>
+          </div>
+        </div>`
+        )
+        .join("");
     } else {
-      ttDesc.textContent = "Not running — DeskDeck is handling your OLED brightness.";
-      ttBtn.classList.add("hidden");
+      ovSec.classList.add("hidden");
     }
 
-    // --- Mouse (Universal Plug-and-Play) ---
+    // --- Mouse ---
     document.getElementById("set-mouse-name").textContent = mouse.name || "No Mouse Detected";
     document.getElementById("set-mouse-meta").textContent = mouse.connected
       ? mouse.hidpp_supported
         ? `${mouse.brand} · Direct HID++ 2.0 · ${mouse.onboard_mode ? "Onboard Memory Mode" : "Software Mode"}`
-        : `${mouse.brand} · Standard Plug & Play HID Mouse`
+        : `${mouse.brand} · Plug & Play HID Mouse`
       : "Plug in any USB or wireless mouse — auto-detected live";
 
     const mb = document.getElementById("set-mouse-bat");
     if (mouse.connected && mouse.battery_pct !== null) {
-      mb.textContent = `${mouse.battery_pct}%${mouse.charging ? " Charging" : ""}`;
+      mb.innerHTML = `<span class="dot"></span>${mouse.battery_pct}%${mouse.charging ? " Charging" : ""}`;
       mb.className = "badge " + (mouse.battery_pct > 25 ? "ok" : "warn");
     } else if (mouse.connected) {
-      mb.textContent = mouse.brand || "Connected";
+      mb.innerHTML = `<span class="dot"></span>${escapeHtml(mouse.brand || "Connected")}`;
       mb.className = "badge accent";
     } else {
-      mb.textContent = "Offline";
+      mb.innerHTML = `<span class="dot"></span>Offline`;
       mb.className = "badge";
     }
 
@@ -319,7 +360,7 @@
       miceList.innerHTML = mouse.detected_mice
         .map(
           (m) =>
-            `<span class="badge ${m.hidpp_supported ? "accent" : ""}"><span class="dot"></span>${escapeHtml(m.name)} <span style="opacity:0.6">(${escapeHtml(m.brand)})</span></span>`
+            `<span class="badge ${m.hidpp_supported ? "ok" : ""}"><span class="dot"></span>${escapeHtml(m.name)} <span style="opacity:0.55">· ${escapeHtml(m.brand)}</span></span>`
         )
         .join("");
     } else {
@@ -359,10 +400,42 @@
     if (mouse.companion_apps && mouse.companion_apps.length) {
       document.getElementById("row-companion-apps").classList.remove("hidden");
       compBtns.innerHTML = mouse.companion_apps
-        .map((a) => `<button class="btn sm primary" data-launch-app="${escapeHtml(a.path)}">${escapeHtml(a.name)}</button>`)
+        .map((a) => `<button class="btn sm" data-launch-app="${escapeHtml(a.path)}">${escapeHtml(a.name)}</button>`)
         .join("");
     } else {
       document.getElementById("row-companion-apps").classList.add("hidden");
+    }
+
+    // --- Game Mode ---
+    const gmBadge = document.getElementById("gm-status-badge");
+    if (gms.active) {
+      gmBadge.className = "badge ok";
+      gmBadge.innerHTML = `<span class="dot"></span>Active · ${escapeHtml(gms.detected_game || "Manual")}`;
+    } else {
+      gmBadge.className = "badge";
+      gmBadge.innerHTML = `<span class="dot"></span>${gm.auto_detect ? "Watching" : "Off"}`;
+    }
+    document.getElementById("gm-auto-toggle").classList.toggle("on", gm.auto_detect);
+    document.getElementById("gm-restore-toggle").classList.toggle("on", gm.restore_on_exit);
+    document.getElementById("gm-nodim-toggle").classList.toggle("on", gm.disable_oled_dim);
+    document.getElementById("btn-gm-toggle-now").textContent = gms.active ? "Exit Game Mode" : "Activate Game Mode";
+
+    document.getElementById("gm-bright-sel").value = gm.brightness !== null && gm.brightness !== undefined ? String(gm.brightness) : "";
+    document.getElementById("gm-hz-sel").value = gm.mouse_polling_hz ? String(gm.mouse_polling_hz) : "";
+    document.getElementById("gm-dpi-sel").value = gm.mouse_dpi ? String(gm.mouse_dpi) : "";
+    document.getElementById("gm-audio-sel").value = gm.audio_mode || "keep";
+
+    const customList = document.getElementById("gm-custom-list");
+    if (gm.custom_exes && gm.custom_exes.length) {
+      customList.classList.remove("hidden");
+      customList.innerHTML = gm.custom_exes
+        .map(
+          (exe) =>
+            `<span class="badge">${escapeHtml(exe)} <button data-rm-exe="${escapeHtml(exe)}" style="border:none;background:none;color:var(--fg-muted);cursor:pointer;margin-left:3px;">×</button></span>`
+        )
+        .join("");
+    } else {
+      customList.classList.add("hidden");
     }
 
     // --- Keybindings ---
@@ -376,13 +449,13 @@
         <div class="setting-row">
           <div class="setting-info">
             <div class="setting-title">${item.title}</div>
-            <div class="setting-desc">${err ? `<span style="color:var(--warn)">${escapeHtml(err)}</span>` : item.desc}</div>
+            <div class="setting-desc">${err ? `<span style="color:var(--dot-warn)">${escapeHtml(err)}</span>` : item.desc}</div>
           </div>
           <div class="setting-control">
             <button class="hotkey-pill ${isRec ? "recording" : ""} ${!val && !isRec ? "empty" : ""}" data-hk-action="${item.key}">
               ${isRec ? "Press shortcut..." : val || "Click to set"}
             </button>
-            ${val ? `<button class="icon-btn" data-hk-clear="${item.key}" title="Clear" style="width:28px;height:28px;">×</button>` : ""}
+            ${val ? `<button class="icon-btn" data-hk-clear="${item.key}" title="Clear" style="width:26px;height:26px;">×</button>` : ""}
           </div>
         </div>`;
     }).join("");
@@ -417,7 +490,7 @@
     if (MODE === "flyout") {
       document.getElementById("flyout-root").classList.remove("hidden");
 
-      document.getElementById("btn-flyout-refresh").onclick = () => ipc("refresh");
+      document.getElementById("btn-flyout-game").onclick = () => ipc("toggle_game_mode");
       document.getElementById("btn-flyout-settings").onclick = () => ipc("open_settings");
       document.getElementById("btn-flyout-theme").onclick = () => {
         const cur = resolveTheme(state?.config?.theme || "dark");
@@ -576,7 +649,11 @@
         renderSettings();
         ipc("update_config", { patch: { brightness_step: step } });
       };
-      document.getElementById("btn-stop-twinkle").onclick = () => ipc("stop_twinkle_tray");
+      document.getElementById("set-overlapping-list").onclick = (e) => {
+        const btn = e.target.closest("[data-stop-exe]");
+        if (!btn) return;
+        ipc("stop_overlapping_app", { exe: btn.dataset.stopExe, name: btn.dataset.stopName });
+      };
 
       // Mouse
       document.getElementById("set-mouse-profiles").onclick = (e) => {
@@ -635,6 +712,57 @@
         if (btn) ipc("open_app", { path: btn.dataset.launchApp });
       };
 
+      // Game Mode
+      document.getElementById("gm-auto-toggle").onclick = () => {
+        const next = !state.config.game_mode.auto_detect;
+        state.config.game_mode.auto_detect = next;
+        renderSettings();
+        ipc("update_game_mode", { patch: { auto_detect: next } });
+      };
+      document.getElementById("gm-restore-toggle").onclick = () => {
+        const next = !state.config.game_mode.restore_on_exit;
+        state.config.game_mode.restore_on_exit = next;
+        renderSettings();
+        ipc("update_game_mode", { patch: { restore_on_exit: next } });
+      };
+      document.getElementById("gm-nodim-toggle").onclick = () => {
+        const next = !state.config.game_mode.disable_oled_dim;
+        state.config.game_mode.disable_oled_dim = next;
+        renderSettings();
+        ipc("update_game_mode", { patch: { disable_oled_dim: next } });
+      };
+      document.getElementById("btn-gm-toggle-now").onclick = () => ipc("toggle_game_mode");
+      document.getElementById("gm-bright-sel").onchange = (e) => {
+        const val = e.target.value === "" ? null : Number(e.target.value);
+        ipc("update_game_mode", { patch: { brightness: val } });
+      };
+      document.getElementById("gm-hz-sel").onchange = (e) => {
+        const val = e.target.value === "" ? null : Number(e.target.value);
+        ipc("update_game_mode", { patch: { mouse_polling_hz: val } });
+      };
+      document.getElementById("gm-dpi-sel").onchange = (e) => {
+        const val = e.target.value === "" ? null : Number(e.target.value);
+        ipc("update_game_mode", { patch: { mouse_dpi: val } });
+      };
+      document.getElementById("gm-audio-sel").onchange = (e) => {
+        ipc("update_game_mode", { patch: { audio_mode: e.target.value } });
+      };
+      document.getElementById("btn-gm-add-exe").onclick = () => {
+        const inp = document.getElementById("gm-custom-input");
+        const val = inp.value.trim();
+        if (!val) return;
+        const list = [...(state.config.game_mode.custom_exes || [])];
+        if (!list.includes(val)) list.push(val);
+        inp.value = "";
+        ipc("update_game_mode", { patch: { custom_exes: list } });
+      };
+      document.getElementById("gm-custom-list").onclick = (e) => {
+        const btn = e.target.closest("[data-rm-exe]");
+        if (!btn) return;
+        const list = (state.config.game_mode.custom_exes || []).filter((x) => x !== btn.dataset.rmExe);
+        ipc("update_game_mode", { patch: { custom_exes: list } });
+      };
+
       // Keybindings
       document.getElementById("set-hotkeys-list").onclick = (e) => {
         const clearBtn = e.target.closest("[data-hk-clear]");
@@ -673,13 +801,13 @@
 
       document.getElementById("btn-reset-hotkeys").onclick = () => ipc("reset_hotkeys");
 
-      // Appearance (instant optimistic theme/contrast/accent!)
+      // Appearance (1-frame instant swap)
       document.getElementById("set-theme-seg").onclick = (e) => {
         const btn = e.target.closest("[data-theme-val]");
         if (!btn) return;
         state.config.theme = btn.dataset.themeVal;
         applyTheme(state.config);
-        renderSettings();
+        document.querySelectorAll("#set-theme-seg button").forEach((b) => b.classList.toggle("active", b === btn));
         ipc("update_config", { patch: { theme: btn.dataset.themeVal } });
       };
       document.getElementById("set-contrast-seg").onclick = (e) => {
@@ -687,7 +815,7 @@
         if (!btn) return;
         state.config.contrast = btn.dataset.contrastVal;
         applyTheme(state.config);
-        renderSettings();
+        document.querySelectorAll("#set-contrast-seg button").forEach((b) => b.classList.toggle("active", b === btn));
         ipc("update_config", { patch: { contrast: btn.dataset.contrastVal } });
       };
       document.getElementById("set-accent-swatches").onclick = (e) => {

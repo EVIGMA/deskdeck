@@ -1,4 +1,5 @@
 use serde::Serialize;
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
@@ -22,6 +23,13 @@ pub struct CompanionApp {
     pub name: String,
     pub path: String,
     pub brand: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OverlappingApp {
+    pub name: String,
+    pub exe: String,
+    pub category: String, // "Display brightness" | "Screen dimming"
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -134,18 +142,17 @@ pub fn find_ghub_exe() -> Option<String> {
         .map(|a| a.path)
 }
 
-/// Native Win32 process check (< 0.4 ms, zero subprocess spawn!)
-pub fn is_process_running(target_exe: &str) -> bool {
-    let target = target_exe.to_ascii_lowercase();
+/// Snapshot all running process names in < 0.4 ms via Win32 ToolHelp32
+pub fn running_process_names() -> HashSet<String> {
+    let mut set = HashSet::new();
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return false;
+            return set;
         };
         let mut entry = PROCESSENTRY32W {
             dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
             ..Default::default()
         };
-        let mut found = false;
         if Process32FirstW(snap, &mut entry).is_ok() {
             loop {
                 let end = entry
@@ -154,27 +161,59 @@ pub fn is_process_running(target_exe: &str) -> bool {
                     .position(|&c| c == 0)
                     .unwrap_or(entry.szExeFile.len());
                 let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase();
-                if name == target {
-                    found = true;
-                    break;
-                }
+                set.insert(name);
                 if Process32NextW(snap, &mut entry).is_err() {
                     break;
                 }
             }
         }
         let _ = CloseHandle(snap);
-        found
     }
+    set
 }
 
-pub fn is_twinkle_tray_running() -> bool {
-    is_process_running("twinkle tray.exe")
+/// Universally detects overlapping display/brightness tray utilities on ANY PC
+/// (so friends with Monitorian, ClickMonitorDDC, f.lux, or Twinkle Tray get clean 1-click handoff,
+/// and PCs without any overlapping tools stay completely clutter-free!)
+pub fn detect_overlapping_apps() -> Vec<OverlappingApp> {
+    let running = running_process_names();
+    let known: &[(&str, &str, &str)] = &[
+        ("Twinkle Tray", "Twinkle Tray.exe", "Display brightness"),
+        ("Monitorian", "Monitorian.exe", "Display brightness"),
+        ("ClickMonitorDDC", "ClickMonitorDDC_7_2.exe", "Display brightness"),
+        ("ClickMonitorDDC", "ClickMonitorDDC.exe", "Display brightness"),
+        ("Dimmer", "Dimmer.exe", "Screen dimming"),
+        ("f.lux", "flux.exe", "Screen dimming"),
+    ];
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    for &(name, exe, cat) in known {
+        if running.contains(&exe.to_ascii_lowercase()) && seen.insert(name) {
+            found.push(OverlappingApp {
+                name: name.into(),
+                exe: exe.into(),
+                category: cat.into(),
+            });
+        }
+    }
+    found
 }
 
-pub fn stop_twinkle_tray() -> Result<(), String> {
+pub fn stop_process_by_name(exe_name: &str) -> Result<(), String> {
+    // Only allow stopping known overlapping utility executables for safety
+    let allowed = [
+        "twinkle tray.exe",
+        "monitorian.exe",
+        "clickmonitorddc.exe",
+        "clickmonitorddc_7_2.exe",
+        "dimmer.exe",
+        "flux.exe",
+    ];
+    if !allowed.contains(&exe_name.to_ascii_lowercase().as_str()) {
+        return Err("Refused to stop non-utility process".into());
+    }
     let _ = std::process::Command::new("taskkill")
-        .args(["/IM", "Twinkle Tray.exe", "/F"])
+        .args(["/IM", exe_name, "/F"])
         .output();
     Ok(())
 }

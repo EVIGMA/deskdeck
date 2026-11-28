@@ -58,23 +58,29 @@ pub fn generate_icon_rgba(size: usize) -> Vec<u8> {
             if dist <= 0.5 {
                 let aa = (0.5 - dist).clamp(0.0, 1.0);
                 let t = (fx + fy) / 64.0;
-                let mut r = (24.0 + t * 38.0) as u8;
-                let mut g = (76.0 + t * 62.0) as u8;
-                let mut b = (195.0 + t * 48.0) as u8;
+                let mut r = (20.0 + t * 14.0) as u8;
+                let mut g = (20.0 + t * 15.0) as u8;
+                let mut b = (24.0 + t * 18.0) as u8;
 
-                let track1 = (fy - 12.0).abs() < 1.3 && fx > 7.5 && fx < 24.5;
-                let knob1 = (fx - 20.0).hypot(fy - 12.0) < 2.9;
-                let track2 = (fy - 20.0).abs() < 1.3 && fx > 7.5 && fx < 24.5;
-                let knob2 = (fx - 12.0).hypot(fy - 20.0) < 2.9;
+                if dist > -1.2 {
+                    r = 68;
+                    g = 68;
+                    b = 76;
+                }
+
+                let track1 = (fy - 12.0).abs() < 1.15 && fx > 7.5 && fx < 24.5;
+                let knob1 = (fx - 20.0).hypot(fy - 12.0) < 2.7;
+                let track2 = (fy - 20.0).abs() < 1.15 && fx > 7.5 && fx < 24.5;
+                let knob2 = (fx - 12.0).hypot(fy - 20.0) < 2.7;
 
                 if knob1 || knob2 {
-                    r = 255;
-                    g = 255;
-                    b = 255;
+                    r = 250;
+                    g = 250;
+                    b = 252;
                 } else if track1 || track2 {
-                    r = 210;
-                    g = 228;
-                    b = 255;
+                    r = 148;
+                    g = 148;
+                    b = 158;
                 }
 
                 rgba[idx] = r;

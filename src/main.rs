@@ -2,6 +2,7 @@
 
 mod audio;
 mod config;
+mod gamemode;
 mod hotkeys;
 mod hotplug;
 mod monitor;
@@ -10,7 +11,8 @@ mod overlay;
 mod startup;
 mod tray;
 
-use config::AppConfig;
+use config::{AppConfig, GameModeConfig};
+use gamemode::{DesktopSnapshot, GameModeStatus};
 use global_hotkey::GlobalHotKeyEvent;
 use hotkeys::HotkeyController;
 use monitor::MonitorController;
@@ -59,6 +61,7 @@ pub enum UserEvent {
     Hotkey(u32),
     DeviceHotplug,
     HwStateUpdated(Option<String>),
+    GameModeTick(Option<String>),
 }
 
 enum HwCommand {
@@ -75,7 +78,9 @@ enum HwCommand {
     SetMouseProfile { slot: u8 },
     SetPointerSpeed { speed: u32 },
     SetPointerAccel { enabled: bool },
-    StopTwinkleTray,
+    StopOverlappingApp { exe: String, name: String },
+    ApplyGameProfile { gm: GameModeConfig, label: String, show_osd: bool },
+    RestoreDesktopProfile { snap: DesktopSnapshot, show_osd: bool },
 }
 
 #[derive(Clone)]
@@ -84,7 +89,7 @@ struct CachedHw {
     audio: audio::AudioState,
     mouse: mouse::MouseState,
     startup_enabled: bool,
-    twinkle_tray_running: bool,
+    overlapping_apps: Vec<startup::OverlappingApp>,
 }
 
 #[derive(Serialize)]
@@ -93,10 +98,12 @@ struct FullState {
     monitors: Vec<monitor::MonitorInfo>,
     audio: audio::AudioState,
     mouse: mouse::MouseState,
+    game_mode_status: GameModeStatus,
     hotkey_errors: HashMap<String, String>,
     startup_enabled: bool,
-    twinkle_tray_running: bool,
+    overlapping_apps: Vec<startup::OverlappingApp>,
     config_path: String,
+    maximized: bool,
 }
 
 fn build_html(mode: &str) -> String {
@@ -109,7 +116,7 @@ fn build_html(mode: &str) -> String {
         .replace("/*__INLINE_JS__*/", &injected_js)
 }
 
-fn style_win11_window(window: &Window, dark: bool, skip_taskbar: bool) {
+fn set_window_dark_attr(window: &Window, dark: bool) {
     let hwnd = HWND(window.hwnd() as *mut _);
     unsafe {
         let dark_val: i32 = if dark { 1 } else { 0 };
@@ -119,13 +126,27 @@ fn style_win11_window(window: &Window, dark: bool, skip_taskbar: bool) {
             &dark_val as *const i32 as *const _,
             4,
         );
-        let round: u32 = 2; // DWMWCP_ROUND
+    }
+}
+
+fn set_window_corners(window: &Window, rounded: bool) {
+    let hwnd = HWND(window.hwnd() as *mut _);
+    unsafe {
+        let pref: u32 = if rounded { 2 } else { 1 }; // DWMWCP_ROUND vs DWMWCP_DONOTROUND
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
-            &round as *const u32 as *const _,
+            &pref as *const u32 as *const _,
             4,
         );
+    }
+}
+
+fn style_win11_window(window: &Window, dark: bool, skip_taskbar: bool) {
+    set_window_dark_attr(window, dark);
+    set_window_corners(window, true);
+    let hwnd = HWND(window.hwnd() as *mut _);
+    unsafe {
         let margins = MARGINS {
             cxLeftWidth: 1,
             cxRightWidth: 1,
@@ -133,7 +154,6 @@ fn style_win11_window(window: &Window, dark: bool, skip_taskbar: bool) {
             cyBottomHeight: 1,
         };
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
-
         if skip_taskbar {
             let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
             SetWindowLongW(hwnd, GWL_EXSTYLE, ex | (WS_EX_TOOLWINDOW.0 as i32));
@@ -231,13 +251,14 @@ fn is_window_or_child_foreground(window: &Window) -> bool {
     }
 }
 
-/// Instant (< 1 ms) push from in-memory cached hardware snapshot — NEVER blocks the UI thread!
 fn push_cached_state(
     flyout_wv: &WebView,
     settings_wv: &WebView,
     cfg: &AppConfig,
     cache: &Arc<Mutex<CachedHw>>,
+    gm_status: &GameModeStatus,
     hk_errors: &HashMap<String, String>,
+    maximized: bool,
 ) {
     let hw = cache.lock().unwrap().clone();
     let state = FullState {
@@ -245,10 +266,12 @@ fn push_cached_state(
         monitors: hw.monitors,
         audio: hw.audio,
         mouse: hw.mouse,
+        game_mode_status: gm_status.clone(),
         hotkey_errors: hk_errors.clone(),
         startup_enabled: hw.startup_enabled,
-        twinkle_tray_running: hw.twinkle_tray_running,
+        overlapping_apps: hw.overlapping_apps,
         config_path: AppConfig::config_path().display().to_string(),
+        maximized,
     };
     if let Ok(json) = serde_json::to_string(&state) {
         let js = format!("window.__DESKDECK_STATE__ && window.__DESKDECK_STATE__({});", json);
@@ -266,6 +289,18 @@ fn push_toast(settings_wv: &WebView, msg: &str) {
     }
 }
 
+fn spawn_game_watcher(
+    custom_exes: Arc<Mutex<Vec<String>>>,
+    proxy: EventLoopProxy<UserEvent>,
+) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(2500));
+        let exes = custom_exes.lock().unwrap().clone();
+        let detected = gamemode::detect_foreground_game(&exes);
+        let _ = proxy.send_event(UserEvent::GameModeTick(detected));
+    });
+}
+
 fn spawn_hw_worker(
     mon_ctrl: MonitorController,
     cache: Arc<Mutex<CachedHw>>,
@@ -273,7 +308,6 @@ fn spawn_hw_worker(
 ) -> mpsc::Sender<HwCommand> {
     let (tx, rx) = mpsc::channel::<HwCommand>();
 
-    // Gentle periodic background refresh (every 30s) for live battery % updates
     let tx_poll = tx.clone();
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(30));
@@ -292,13 +326,13 @@ fn spawn_hw_worker(
                     let aud = audio::get_audio_state();
                     let ms = mouse::get_mouse_state();
                     let su = startup::is_startup_enabled();
-                    let tt = startup::is_twinkle_tray_running();
+                    let ov = startup::detect_overlapping_apps();
                     if let Ok(mut g) = cache.lock() {
                         g.monitors = monitors;
                         g.audio = aud;
                         g.mouse = ms;
                         g.startup_enabled = su;
-                        g.twinkle_tray_running = tt;
+                        g.overlapping_apps = ov;
                     }
                     let _ = proxy.send_event(UserEvent::HwStateUpdated(toast));
                 }
@@ -430,14 +464,103 @@ fn spawn_hw_worker(
                     }
                     let _ = proxy.send_event(UserEvent::HwStateUpdated(None));
                 }
-                HwCommand::StopTwinkleTray => {
-                    let _ = startup::stop_twinkle_tray();
+                HwCommand::StopOverlappingApp { exe, name } => {
+                    let _ = startup::stop_process_by_name(&exe);
                     std::thread::sleep(Duration::from_millis(250));
-                    let tt = startup::is_twinkle_tray_running();
+                    let ov = startup::detect_overlapping_apps();
                     if let Ok(mut g) = cache.lock() {
-                        g.twinkle_tray_running = tt;
+                        g.overlapping_apps = ov;
                     }
-                    let _ = proxy.send_event(UserEvent::HwStateUpdated(Some("Closed Twinkle Tray".into())));
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(Some(format!(
+                        "Closed {}",
+                        name
+                    ))));
+                }
+                HwCommand::ApplyGameProfile { gm, label, show_osd } => {
+                    if let Some(b) = gm.brightness {
+                        let clamped = mon_ctrl.set_brightness("all", b);
+                        if let Ok(mut g) = cache.lock() {
+                            for m in &mut g.monitors {
+                                m.brightness = clamped;
+                            }
+                        }
+                    }
+                    if gm.disable_oled_dim {
+                        overlay::set_oled_dim(false, 0);
+                    }
+                    if let Some(dpi) = gm.mouse_dpi {
+                        if mouse::set_mouse_dpi(dpi, dpi, None).is_ok() {
+                            if let Ok(mut g) = cache.lock() {
+                                g.mouse.dpi_x = Some(dpi);
+                                g.mouse.dpi_y = Some(dpi);
+                            }
+                        }
+                    }
+                    if let Some(hz) = gm.mouse_polling_hz {
+                        if mouse::set_polling_rate(hz).is_ok() {
+                            if let Ok(mut g) = cache.lock() {
+                                g.mouse.polling_hz = Some(hz);
+                            }
+                        }
+                    }
+                    match gm.audio_mode.as_str() {
+                        "stereo_safe" => {
+                            let _ = audio::set_endpoint_mute(true, true);
+                        }
+                        "comms_live" => {
+                            let _ = audio::set_endpoint_mute(true, false);
+                        }
+                        _ => {}
+                    }
+                    let aud = audio::get_audio_state();
+                    if let Ok(mut g) = cache.lock() {
+                        g.audio = aud;
+                    }
+                    if show_osd {
+                        overlay::show_osd(&format!("Game Mode · {}", label));
+                    }
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(Some(format!(
+                        "Game Mode active ({})",
+                        label
+                    ))));
+                }
+                HwCommand::RestoreDesktopProfile { snap, show_osd } => {
+                    if let Some(b) = snap.brightness {
+                        let clamped = mon_ctrl.set_brightness("all", b);
+                        if let Ok(mut g) = cache.lock() {
+                            for m in &mut g.monitors {
+                                m.brightness = clamped;
+                            }
+                        }
+                    }
+                    if let Some(dpi) = snap.mouse_dpi {
+                        if mouse::set_mouse_dpi(dpi, dpi, None).is_ok() {
+                            if let Ok(mut g) = cache.lock() {
+                                g.mouse.dpi_x = Some(dpi);
+                                g.mouse.dpi_y = Some(dpi);
+                            }
+                        }
+                    }
+                    if let Some(hz) = snap.mouse_polling_hz {
+                        if mouse::set_polling_rate(hz).is_ok() {
+                            if let Ok(mut g) = cache.lock() {
+                                g.mouse.polling_hz = Some(hz);
+                            }
+                        }
+                    }
+                    if let Some(muted) = snap.mic_muted {
+                        let _ = audio::set_endpoint_mute(true, muted);
+                    }
+                    let aud = audio::get_audio_state();
+                    if let Ok(mut g) = cache.lock() {
+                        g.audio = aud;
+                    }
+                    if show_osd {
+                        overlay::show_osd("Desktop Profile Restored");
+                    }
+                    let _ = proxy.send_event(UserEvent::HwStateUpdated(Some(
+                        "Restored desktop profile".into(),
+                    )));
                 }
             }
         }
@@ -465,6 +588,21 @@ fn attach_app_protocol(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
     })
 }
 
+fn capture_snapshot(cache: &Arc<Mutex<CachedHw>>, cfg: &AppConfig) -> DesktopSnapshot {
+    let hw = cache.lock().unwrap();
+    DesktopSnapshot {
+        brightness: hw.monitors.first().map(|m| m.brightness),
+        oled_dim_enabled: cfg.oled_dim_enabled,
+        mouse_dpi: hw.mouse.dpi_x,
+        mouse_polling_hz: hw.mouse.polling_hz,
+        mic_muted: if hw.audio.inputs.is_empty() {
+            None
+        } else {
+            Some(hw.audio.mic_muted)
+        },
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() >= 3 && args[1] == "--write-ico" {
@@ -481,9 +619,7 @@ fn main() {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let ico_path = dir.join("deskdeck.ico");
-            if !ico_path.exists() {
-                let _ = tray::write_ico_file(&ico_path);
-            }
+            let _ = tray::write_ico_file(&ico_path);
         }
     }
 
@@ -497,9 +633,10 @@ fn main() {
         audio: audio::get_audio_state(),
         mouse: mouse::get_mouse_state(),
         startup_enabled: startup::is_startup_enabled(),
-        twinkle_tray_running: startup::is_twinkle_tray_running(),
+        overlapping_apps: startup::detect_overlapping_apps(),
     };
     let hw_cache = Arc::new(Mutex::new(initial_hw));
+    let custom_game_exes = Arc::new(Mutex::new(cfg.game_mode.custom_exes.clone()));
 
     let mut hk_ctrl = HotkeyController::new().ok();
     let mut hk_errors = hk_ctrl
@@ -513,6 +650,7 @@ fn main() {
     spawn_wake_listener(proxy.clone());
     tray::init_tray(proxy.clone());
     hotplug::init_hotplug(proxy.clone());
+    spawn_game_watcher(custom_game_exes.clone(), proxy.clone());
     let hw_tx = spawn_hw_worker(mon_ctrl.clone(), hw_cache.clone(), proxy.clone());
 
     let p_hk = proxy.clone();
@@ -529,9 +667,9 @@ fn main() {
     let _ = std::fs::create_dir_all(&web_data_dir);
     let mut web_ctx = WebContext::new(Some(web_data_dir));
 
-    // 1. Compact Spacey Tray Flyout Widget
-    let flyout_w = 384.0;
-    let flyout_h = 468.0;
+    // 1. Compact Tray Flyout Widget
+    let flyout_w = 376.0;
+    let flyout_h = 460.0;
     let flyout_win = WindowBuilder::new()
         .with_title("DeskDeck Quick Panel")
         .with_inner_size(LogicalSize::new(flyout_w, flyout_h))
@@ -553,7 +691,7 @@ fn main() {
         .build(&flyout_win)
         .expect("Failed to build flyout WebView");
 
-    // 2. Unminimized Main Window (Spacey Antigravity-style frameless OLED window)
+    // 2. Main Window (Frameless Antigravity OLED window with true work-area fullscreen maximize!)
     let main_w = 960.0;
     let main_h = 650.0;
     let settings_win = WindowBuilder::new()
@@ -579,8 +717,18 @@ fn main() {
     let flyout_id = flyout_win.id();
     let settings_id = settings_win.id();
     let mut flyout_visible = false;
+    let mut is_maximized = false;
+    let mut saved_normal_rect: Option<(LogicalPosition<f64>, LogicalSize<f64>)> = None;
     let mut last_flyout_show = Instant::now() - Duration::from_secs(5);
     let mut last_flyout_blur = Instant::now() - Duration::from_secs(5);
+
+    let mut gm_status = GameModeStatus {
+        active: false,
+        manual: false,
+        detected_game: None,
+    };
+    let mut desktop_snapshot: Option<DesktopSnapshot> = None;
+    let mut game_absent_ticks: u8 = 0;
 
     let show_flyout = move |flyout_win: &Window,
                             flyout_wv: &WebView,
@@ -589,17 +737,18 @@ fn main() {
                             last_show: &mut Instant,
                             cfg: &AppConfig,
                             hw_cache: &Arc<Mutex<CachedHw>>,
+                            gm_status: &GameModeStatus,
                             hk_errors: &HashMap<String, String>,
+                            maximized: bool,
                             hw_tx: &mpsc::Sender<HwCommand>| {
         position_flyout_bottom_right(flyout_win, flyout_w, flyout_h);
-        push_cached_state(flyout_wv, settings_wv, cfg, hw_cache, hk_errors);
+        push_cached_state(flyout_wv, settings_wv, cfg, hw_cache, gm_status, hk_errors, maximized);
         flyout_win.set_visible(true);
         bring_window_to_front(flyout_win, true);
         flyout_win.set_focus();
         let _ = flyout_wv.focus();
         *flyout_visible = true;
         *last_show = Instant::now();
-        // Refresh audio/mouse asynchronously in background without stalling open!
         let _ = hw_tx.send(HwCommand::RefreshAudio);
     };
 
@@ -610,11 +759,13 @@ fn main() {
                           flyout_visible: &mut bool,
                           cfg: &AppConfig,
                           hw_cache: &Arc<Mutex<CachedHw>>,
+                          gm_status: &GameModeStatus,
                           hk_errors: &HashMap<String, String>,
+                          maximized: bool,
                           hw_tx: &mpsc::Sender<HwCommand>| {
         flyout_win.set_visible(false);
         *flyout_visible = false;
-        push_cached_state(flyout_wv, settings_wv, cfg, hw_cache, hk_errors);
+        push_cached_state(flyout_wv, settings_wv, cfg, hw_cache, gm_status, hk_errors, maximized);
         settings_win.set_visible(true);
         bring_window_to_front(settings_win, false);
         settings_win.set_focus();
@@ -633,7 +784,9 @@ fn main() {
                               last_blur: &Instant,
                               cfg: &AppConfig,
                               hw_cache: &Arc<Mutex<CachedHw>>,
+                              gm_status: &GameModeStatus,
                               hk_errors: &HashMap<String, String>,
+                              maximized: bool,
                               hw_tx: &mpsc::Sender<HwCommand>| {
         if *flyout_visible || last_blur.elapsed() < Duration::from_millis(220) {
             flyout_win.set_visible(false);
@@ -647,9 +800,47 @@ fn main() {
                 last_show,
                 cfg,
                 hw_cache,
+                gm_status,
                 hk_errors,
+                maximized,
                 hw_tx,
             );
+        }
+    };
+
+    let toggle_game_mode = |enable: bool,
+                            manual: bool,
+                            label: String,
+                            cfg: &AppConfig,
+                            hw_cache: &Arc<Mutex<CachedHw>>,
+                            gm_status: &mut GameModeStatus,
+                            snap_slot: &mut Option<DesktopSnapshot>,
+                            hw_tx: &mpsc::Sender<HwCommand>| {
+        if enable && !gm_status.active {
+            *snap_slot = Some(capture_snapshot(hw_cache, cfg));
+            gm_status.active = true;
+            gm_status.manual = manual;
+            gm_status.detected_game = Some(label.clone());
+            let _ = hw_tx.send(HwCommand::ApplyGameProfile {
+                gm: cfg.game_mode.clone(),
+                label,
+                show_osd: cfg.show_osd,
+            });
+        } else if !enable && gm_status.active {
+            gm_status.active = false;
+            gm_status.manual = false;
+            gm_status.detected_game = None;
+            if cfg.game_mode.restore_on_exit {
+                if let Some(snap) = snap_slot.take() {
+                    if snap.oled_dim_enabled {
+                        overlay::set_oled_dim(true, cfg.oled_dim_level);
+                    }
+                    let _ = hw_tx.send(HwCommand::RestoreDesktopProfile {
+                        snap,
+                        show_osd: cfg.show_osd,
+                    });
+                }
+            }
         }
     };
 
@@ -667,7 +858,9 @@ fn main() {
                         &mut flyout_visible,
                         &cfg,
                         &hw_cache,
+                        &gm_status,
                         &hk_errors,
+                        is_maximized,
                         &hw_tx,
                     );
                 }
@@ -693,6 +886,66 @@ fn main() {
                 }
                 _ => {}
             },
+            Event::UserEvent(UserEvent::GameModeTick(detected)) => {
+                if !cfg.game_mode.auto_detect {
+                    return;
+                }
+                match detected {
+                    Some(game_name) => {
+                        game_absent_ticks = 0;
+                        if !gm_status.active {
+                            toggle_game_mode(
+                                true,
+                                false,
+                                game_name,
+                                &cfg,
+                                &hw_cache,
+                                &mut gm_status,
+                                &mut desktop_snapshot,
+                                &hw_tx,
+                            );
+                            push_cached_state(
+                                &flyout_wv,
+                                &settings_wv,
+                                &cfg,
+                                &hw_cache,
+                                &gm_status,
+                                &hk_errors,
+                                is_maximized,
+                            );
+                        }
+                    }
+                    None => {
+                        // Only auto-exit if Game Mode was auto-triggered (not manually pinned)
+                        // and the game has been unfocused/closed for 2 consecutive ticks (~5s)
+                        if gm_status.active && !gm_status.manual {
+                            game_absent_ticks = game_absent_ticks.saturating_add(1);
+                            if game_absent_ticks >= 2 {
+                                game_absent_ticks = 0;
+                                toggle_game_mode(
+                                    false,
+                                    false,
+                                    String::new(),
+                                    &cfg,
+                                    &hw_cache,
+                                    &mut gm_status,
+                                    &mut desktop_snapshot,
+                                    &hw_tx,
+                                );
+                                push_cached_state(
+                                    &flyout_wv,
+                                    &settings_wv,
+                                    &cfg,
+                                    &hw_cache,
+                                    &gm_status,
+                                    &hk_errors,
+                                    is_maximized,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             Event::UserEvent(UserEvent::DeviceHotplug) => {
                 let _ = hw_tx.send(HwCommand::RefreshAll {
                     refresh_monitors: true,
@@ -700,7 +953,15 @@ fn main() {
                 });
             }
             Event::UserEvent(UserEvent::HwStateUpdated(toast)) => {
-                push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
+                push_cached_state(
+                    &flyout_wv,
+                    &settings_wv,
+                    &cfg,
+                    &hw_cache,
+                    &gm_status,
+                    &hk_errors,
+                    is_maximized,
+                );
                 if let Some(msg) = toast {
                     push_toast(&settings_wv, &msg);
                 }
@@ -714,7 +975,9 @@ fn main() {
                     &mut flyout_visible,
                     &cfg,
                     &hw_cache,
+                    &gm_status,
                     &hk_errors,
+                    is_maximized,
                     &hw_tx,
                 );
             }
@@ -728,7 +991,9 @@ fn main() {
                     &last_flyout_blur,
                     &cfg,
                     &hw_cache,
+                    &gm_status,
                     &hk_errors,
+                    is_maximized,
                     &hw_tx,
                 );
             }
@@ -742,7 +1007,9 @@ fn main() {
                         &mut last_flyout_show,
                         &cfg,
                         &hw_cache,
+                        &gm_status,
                         &hk_errors,
+                        is_maximized,
                         &hw_tx,
                     );
                 }
@@ -755,7 +1022,9 @@ fn main() {
                         &mut flyout_visible,
                         &cfg,
                         &hw_cache,
+                        &gm_status,
                         &hk_errors,
+                        is_maximized,
                         &hw_tx,
                     );
                 }
@@ -770,7 +1039,7 @@ fn main() {
                             "OLED Dim  Off"
                         });
                     }
-                    push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
+                    push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                 }
                 "toggle_mic" => {
                     let _ = hw_tx.send(HwCommand::ToggleMicMute {
@@ -806,7 +1075,9 @@ fn main() {
                                 &last_flyout_blur,
                                 &cfg,
                                 &hw_cache,
+                                &gm_status,
                                 &hk_errors,
+                                is_maximized,
                                 &hw_tx,
                             );
                         }
@@ -820,7 +1091,7 @@ fn main() {
                             if cfg.show_osd {
                                 overlay::show_osd(&format!("Brightness  {}%", val));
                             }
-                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
+                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                         }
                         "brightness_down" => {
                             let val = mon_ctrl.step_brightness_all(-(cfg.brightness_step as i32));
@@ -832,7 +1103,7 @@ fn main() {
                             if cfg.show_osd {
                                 overlay::show_osd(&format!("Brightness  {}%", val));
                             }
-                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
+                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                         }
                         "toggle_oled_dim" => {
                             cfg.oled_dim_enabled = !cfg.oled_dim_enabled;
@@ -845,7 +1116,7 @@ fn main() {
                                     "OLED Dim  Off"
                                 });
                             }
-                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
+                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                         }
                         "toggle_mic_mute" => {
                             let _ = hw_tx.send(HwCommand::ToggleMicMute {
@@ -857,6 +1128,20 @@ fn main() {
                                 presets: cfg.dpi_presets.clone(),
                                 show_osd: cfg.show_osd,
                             });
+                        }
+                        "toggle_game_mode" => {
+                            let next = !gm_status.active;
+                            toggle_game_mode(
+                                next,
+                                next,
+                                "Manual".into(),
+                                &cfg,
+                                &hw_cache,
+                                &mut gm_status,
+                                &mut desktop_snapshot,
+                                &hw_tx,
+                            );
+                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                         }
                         "open_ghub" => {
                             if let Some(exe) = startup::find_ghub_exe() {
@@ -872,7 +1157,7 @@ fn main() {
                     let cmd = v.get("cmd").and_then(|c| c.as_str()).unwrap_or("");
                     match cmd {
                         "init" => {
-                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
+                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                         }
                         "refresh" => {
                             let _ = hw_tx.send(HwCommand::RefreshAll {
@@ -888,10 +1173,45 @@ fn main() {
                             settings_win.set_visible(false);
                         }
                         "drag_settings" => {
+                            if is_maximized {
+                                // Restore to normal size cleanly if dragged from maximized
+                                is_maximized = false;
+                                set_window_corners(&settings_win, true);
+                                if let Some((_, sz)) = saved_normal_rect {
+                                    settings_win.set_inner_size(sz);
+                                } else {
+                                    settings_win.set_inner_size(LogicalSize::new(main_w, main_h));
+                                }
+                            }
                             let _ = settings_win.drag_window();
                         }
                         "toggle_max_settings" => {
-                            settings_win.set_maximized(!settings_win.is_maximized());
+                            if !is_maximized {
+                                let scale = settings_win.scale_factor();
+                                let cur_pos = settings_win
+                                    .outer_position()
+                                    .map(|p| p.to_logical::<f64>(scale))
+                                    .unwrap_or(LogicalPosition::new(100.0, 100.0));
+                                let cur_sz = settings_win.inner_size().to_logical::<f64>(scale);
+                                saved_normal_rect = Some((cur_pos, cur_sz));
+
+                                let (wl, wt, wr, wb) = get_work_area(&settings_win);
+                                set_window_corners(&settings_win, false);
+                                settings_win.set_outer_position(LogicalPosition::new(wl, wt));
+                                settings_win.set_inner_size(LogicalSize::new(wr - wl, wb - wt));
+                                is_maximized = true;
+                            } else {
+                                set_window_corners(&settings_win, true);
+                                if let Some((pos, sz)) = saved_normal_rect {
+                                    settings_win.set_outer_position(pos);
+                                    settings_win.set_inner_size(sz);
+                                } else {
+                                    settings_win.set_inner_size(LogicalSize::new(main_w, main_h));
+                                    center_window_on_work_area(&settings_win, main_w, main_h);
+                                }
+                                is_maximized = false;
+                            }
+                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                         }
                         "switch_to_flyout" => {
                             settings_win.set_visible(false);
@@ -903,7 +1223,9 @@ fn main() {
                                 &mut last_flyout_show,
                                 &cfg,
                                 &hw_cache,
+                                &gm_status,
                                 &hk_errors,
+                                is_maximized,
                                 &hw_tx,
                             );
                         }
@@ -916,9 +1238,63 @@ fn main() {
                                 &mut flyout_visible,
                                 &cfg,
                                 &hw_cache,
+                                &gm_status,
                                 &hk_errors,
+                                is_maximized,
                                 &hw_tx,
                             );
+                        }
+                        "toggle_game_mode" => {
+                            let next = !gm_status.active;
+                            toggle_game_mode(
+                                next,
+                                next,
+                                "Manual".into(),
+                                &cfg,
+                                &hw_cache,
+                                &mut gm_status,
+                                &mut desktop_snapshot,
+                                &hw_tx,
+                            );
+                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
+                        }
+                        "update_game_mode" => {
+                            if let Some(p) = v.get("patch").and_then(|o| o.as_object()) {
+                                if let Some(b) = p.get("auto_detect").and_then(|x| x.as_bool()) {
+                                    cfg.game_mode.auto_detect = b;
+                                }
+                                if let Some(b) = p.get("restore_on_exit").and_then(|x| x.as_bool()) {
+                                    cfg.game_mode.restore_on_exit = b;
+                                }
+                                if let Some(b) = p.get("disable_oled_dim").and_then(|x| x.as_bool()) {
+                                    cfg.game_mode.disable_oled_dim = b;
+                                }
+                                if let Some(val) = p.get("brightness") {
+                                    cfg.game_mode.brightness = val.as_u64().map(|n| n as u32);
+                                }
+                                if let Some(val) = p.get("mouse_dpi") {
+                                    cfg.game_mode.mouse_dpi = val.as_u64().map(|n| n as u16);
+                                }
+                                if let Some(val) = p.get("mouse_polling_hz") {
+                                    cfg.game_mode.mouse_polling_hz = val.as_u64().map(|n| n as u16);
+                                }
+                                if let Some(s) = p.get("audio_mode").and_then(|x| x.as_str()) {
+                                    cfg.game_mode.audio_mode = s.to_string();
+                                }
+                                if let Some(arr) = p.get("custom_exes").and_then(|x| x.as_array()) {
+                                    let list: Vec<String> = arr
+                                        .iter()
+                                        .filter_map(|i| i.as_str().map(|s| s.trim().to_string()))
+                                        .filter(|s| !s.is_empty())
+                                        .collect();
+                                    cfg.game_mode.custom_exes = list.clone();
+                                    if let Ok(mut g) = custom_game_exes.lock() {
+                                        *g = list;
+                                    }
+                                }
+                                let _ = cfg.save();
+                                push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
+                            }
                         }
                         "set_brightness" => {
                             let id = v.get("monitor_id").and_then(|s| s.as_str()).unwrap_or("all");
@@ -951,7 +1327,7 @@ fn main() {
                             }
                             let _ = cfg.save();
                             overlay::set_oled_dim(cfg.oled_dim_enabled, cfg.oled_dim_level);
-                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
+                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                         }
                         "set_volume" => {
                             let is_in = v.get("is_input").and_then(|b| b.as_bool()).unwrap_or(false);
@@ -978,7 +1354,7 @@ fn main() {
                         "toggle_hands_free" => {
                             let enable = v.get("enable").and_then(|b| b.as_bool()).unwrap_or(false);
                             match audio::toggle_xm6_hands_free(enable) {
-                                Ok(_) => push_toast(&settings_wv, "Requested Windows toggle — click Refresh after UAC"),
+                                Ok(_) => push_toast(&settings_wv, "Requested toggle — click Rescan after UAC"),
                                 Err(e) => push_toast(&settings_wv, &e),
                             }
                         }
@@ -1014,20 +1390,21 @@ fn main() {
                                 let _ = startup::shell_open(path);
                             }
                         }
-                        "open_ghub" => {
-                            if let Some(exe) = startup::find_ghub_exe() {
-                                let _ = startup::shell_open(&exe);
-                            } else {
-                                push_toast(&settings_wv, "No companion mouse software found");
-                            }
-                        }
                         "open_uri" => {
                             if let Some(uri) = v.get("uri").and_then(|s| s.as_str()) {
                                 let _ = startup::shell_open(uri);
                             }
                         }
-                        "stop_twinkle_tray" => {
-                            let _ = hw_tx.send(HwCommand::StopTwinkleTray);
+                        "stop_overlapping_app" => {
+                            if let (Some(exe), Some(name)) = (
+                                v.get("exe").and_then(|s| s.as_str()),
+                                v.get("name").and_then(|s| s.as_str()),
+                            ) {
+                                let _ = hw_tx.send(HwCommand::StopOverlappingApp {
+                                    exe: exe.to_string(),
+                                    name: name.to_string(),
+                                });
+                            }
                         }
                         "set_hotkey" => {
                             if let (Some(act), Some(combo)) = (
@@ -1039,7 +1416,7 @@ fn main() {
                                 if let Some(h) = hk_ctrl.as_mut() {
                                     hk_errors = h.sync_from_map(&cfg.hotkeys);
                                 }
-                                push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
+                                push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                             }
                         }
                         "reset_hotkeys" => {
@@ -1049,15 +1426,15 @@ fn main() {
                                 hk_errors = h.sync_from_map(&cfg.hotkeys);
                             }
                             push_toast(&settings_wv, "Keybindings reset to defaults");
-                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
+                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                         }
                         "update_config" => {
                             if let Some(patch) = v.get("patch").and_then(|p| p.as_object()) {
                                 if let Some(t) = patch.get("theme").and_then(|s| s.as_str()) {
                                     cfg.theme = t.to_string();
                                     let dark = t != "light";
-                                    style_win11_window(&flyout_win, dark, true);
-                                    style_win11_window(&settings_win, dark, false);
+                                    set_window_dark_attr(&flyout_win, dark);
+                                    set_window_dark_attr(&settings_win, dark);
                                 }
                                 if let Some(c) = patch.get("contrast").and_then(|s| s.as_str()) {
                                     cfg.contrast = c.to_string();
@@ -1072,7 +1449,7 @@ fn main() {
                                     cfg.show_osd = o;
                                 }
                                 let _ = cfg.save();
-                                push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
+                                push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                             }
                         }
                         "set_startup" => {
@@ -1089,7 +1466,7 @@ fn main() {
                                 }
                                 Err(e) => push_toast(&settings_wv, &e),
                             }
-                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &hk_errors);
+                            push_cached_state(&flyout_wv, &settings_wv, &cfg, &hw_cache, &gm_status, &hk_errors, is_maximized);
                         }
                         "open_config_folder" => {
                             if let Some(dir) = AppConfig::config_path().parent() {
